@@ -10,7 +10,7 @@ const addr = `${church.address.venue}, ${church.address.street}, ${church.addres
 
 export const keyFacts = (abs: Abs) => `- **Sunday service:** ${sunday.time} (coffee from ${sunday.coffee})
 - **Location:** ${addr} — [map](${church.address.mapUrl})
-- **Contact:** ${church.email} · ${church.phone}
+- **Contact:** ${church.email} · ${church.phone} (call or text)
 - **Kids:** nursery (ages 0–4) and kids' classes (ages 4–12) during the service
 - **Network:** member of ${partners.network.name} (${partners.network.href})
 - **Founded:** January 2021
@@ -79,6 +79,8 @@ ${[...partners.global, ...partners.local].map((p) => `- [${p.name}](${p.href}) �
 export const kidsMd = () => `# Kids ministry at ${church.name}
 
 ${kids.intro}
+
+${kids.team}
 
 ${kids.groups.map((g) => `## ${g.name} (${g.ages})\n\n${g.body}`).join('\n\n')}
 

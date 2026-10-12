@@ -1,8 +1,6 @@
 ---
 import Base from '../layouts/Base.astro';
-import { Image } from 'astro:assets';
 import { kids, church, sunday } from '../data/site';
-import kidsPhoto from '../assets/kids.jpg';
 ---
 
 <Base
@@ -12,13 +10,12 @@ import kidsPhoto from '../assets/kids.jpg';
   breadcrumbs={[{ name: 'Kids', path: '/kids/' }]}
 >
   <section class="page-head">
-    <div class="wrap grid grid-2 intro">
-      <div>
-        <span class="eyebrow">Kids ministry</span>
-        <h1>We love kids!</h1>
-        <p class="lede">{kids.intro.replace(/^We love kids! /, '')}</p>
-      </div>
-      <Image src={kidsPhoto} alt="Kids learning together around a table" class="photo" widths={[400, 800]} sizes="(max-width: 760px) 100vw, 36rem" />
+    {/* Photo removed until there's one without children's faces (or with consent). */}
+    <div class="narrow">
+      <span class="eyebrow">Kids ministry</span>
+      <h1>We love kids!</h1>
+      <p class="lede">{kids.intro.replace(/^We love kids! /, '')}</p>
+      <p>{kids.team}</p>
     </div>
   </section>
 
@@ -44,14 +41,20 @@ import kidsPhoto from '../assets/kids.jpg';
         ages make use of the gym while everyone hangs out over lunch.
       </p>
       <p class="safety">{kids.safety}</p>
-      <a class="btn" href={`mailto:${church.email}?subject=Kids ministry`}>Ask us a question</a>
+      <p class="ctas">
+        <a class="btn" href={`mailto:${church.email}?subject=Kids ministry`}>Email a question</a>
+        <a class="btn btn--ghost" href={church.smsHref}>Text us</a>
+      </p>
     </div>
   </section>
 </Base>
 
 <style>
-  .intro {
-    align-items: center;
+  .ctas {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
   }
   .group h2 {
     font-size: 1.8rem;

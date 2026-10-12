@@ -8,7 +8,7 @@ import { church, sunday, midweek, team, care, faq } from '../data/site';
 import { sermons, sermonHref, prettyDate, minutes } from '../lib/sermons';
 import gathering from '../assets/gathering.jpg';
 import worship from '../assets/worship.jpg';
-import lunch from '../assets/lunch.jpg';
+import together from '../assets/together.jpg';
 
 const photos = import.meta.glob<{ default: ImageMetadata }>('../assets/team/*.jpg', { eager: true });
 const photo = (name: string) => photos[`../assets/team/${name}.jpg`].default;
@@ -97,7 +97,10 @@ const mapQuery = encodeURIComponent(`${church.address.street}, ${church.address.
             <dd>Nursery (0–4) and kids’ classes (4–12). <a href={u('/kids/')}>More about kids</a></dd>
           </div>
         </dl>
-        <a class="btn" href={church.address.mapUrl}>Get directions</a>
+        <p class="visit__ctas">
+          <a class="btn" href={church.address.mapUrl}>Get directions</a>
+          <a class="btn btn--ghost" href={church.smsHref}>Questions? Text us</a>
+        </p>
       </div>
       <div class="visit__media">
         <Image src={worship} alt="Worship team leading songs on a Sunday morning" class="photo visit__photo" widths={[500, 900]} sizes="(max-width: 760px) 100vw, 36rem" />
@@ -113,7 +116,7 @@ const mapQuery = encodeURIComponent(`${church.address.street}, ${church.address.
 
   <section class="section section--sage">
     <div class="wrap grid grid-2 midweek">
-      <Image src={lunch} alt="People chatting over lunch after the Sunday service" class="photo" widths={[500, 900]} sizes="(max-width: 760px) 100vw, 36rem" />
+      <Image src={together} alt="The church family gathered in the school gym on a Sunday morning" class="photo" widths={[500, 900]} sizes="(max-width: 760px) 100vw, 36rem" />
       <div>
         <span class="eyebrow">Through the week</span>
         <h2>Church is more than Sunday</h2>
@@ -169,6 +172,7 @@ const mapQuery = encodeURIComponent(`${church.address.street}, ${church.address.
       <p>{care}</p>
       <p class="care__contact">
         <a class="btn" href={church.phoneHref}>Call {church.phone}</a>
+        <a class="btn btn--ghost" href={church.smsHref}>Text us</a>
         <a class="btn btn--ghost" href={`mailto:${church.email}`}>Email us</a>
       </p>
     </div>
@@ -309,6 +313,11 @@ const mapQuery = encodeURIComponent(`${church.address.street}, ${church.address.
   }
   .visit__facts dd {
     margin: 0.2rem 0 0;
+  }
+  .visit__ctas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
   }
   .visit__media {
     display: grid;

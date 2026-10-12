@@ -7,8 +7,9 @@ export const church = {
   tagline: ['Ordinary People', 'Authentic Faith', 'Family Together'],
   welcome: 'Whoever you are and wherever you are from, you are welcome at Village Church Newcastle.',
   email: 'info@villagechurch.ca',
-  phone: '+1 (289) 724-1867',
-  phoneHref: 'tel:+12897241867',
+  phone: '289-434-2212',
+  phoneHref: 'tel:+12894342212',
+  smsHref: 'sms:+12894342212',
   address: {
     venue: 'Newcastle Public School',
     street: '50 Glass Court',
@@ -65,13 +66,6 @@ export const team = [
     photo: 'greg',
     bio: 'Greg hails from Peterborough but has spent seasons of life in Austria and the Philippines. He and Helen share a passion for serving the poor and for refugees.',
   },
-  {
-    name: 'Nicole Rodrigues',
-    role: 'Kids Ministry Director',
-    photo: 'nicole',
-    bio: 'Nicole was born in Toronto but grew up in Hong Kong and the UK. She is passionate about kids and is currently retraining to serve in early childhood education. She and Helio have two children.',
-    link: { label: 'Read her story', href: 'https://vision-ministries.org/stories/love-for-children-village-church-newcastle/' },
-  },
 ] as const;
 
 export const values = [
@@ -118,6 +112,8 @@ export const partners = {
 export const kids = {
   intro:
     'We love kids! Village Church has a children’s program for ages 4 to 12 and nursery facilities for ages 0 to 4. We aim to help young people discover God’s goodness and kindness, and to grow into all He wants them to become.',
+  team:
+    'Our kids ministry is run by volunteers from our church family — parents, grandparents and friends who are trained and screened, and who know the kids by name. It feels less like a program and more like an extended family looking after its youngest.',
   safety: 'Child protection is a high priority — our policies are available upon request.',
   groups: [
     { name: 'Nursery', ages: 'Ages 0–4', body: 'Nursery facilities for our youngest during the Sunday gathering.' },
@@ -147,7 +143,7 @@ export const faq = [
     a: `Sundays at ${sunday.time} at ${church.address.venue}, ${church.address.street}, ${church.address.city}. Coffee is ready by ${sunday.coffee}.`,
   },
   { q: 'What happens at a Sunday service?', a: `${sunday.summary} ${sunday.after}` },
-  { q: 'Is there a program for kids?', a: `${kids.intro} ${kids.safety}` },
+  { q: 'Is there a program for kids?', a: `${kids.intro} ${kids.team} ${kids.safety}` },
   { q: 'What does Village Church believe?', a: beliefs.join(' ') },
   {
     q: 'Is Village Church part of a denomination or network?',
@@ -155,11 +151,13 @@ export const faq = [
   },
   { q: 'Can I listen to past sermons?', a: 'Yes. Every Sunday message since 2022 is on our Sermons page, searchable by series, speaker and Bible passage, and available as a podcast.' },
   { q: 'How can I give to Village Church?', a: giving },
-  { q: 'How do I contact the church or ask for pastoral care?', a: `Call ${church.phone} or email ${church.email}. ${care}` },
+  { q: 'How do I contact the church or ask for pastoral care?', a: `Call or text ${church.phone}, or email ${church.email}. ${care}` },
 ];
 
 // The theme everyone sees unless they pick another (see src/styles/global.css).
 export const defaultTheme = 'slate';
 
 // Floating theme switcher for design feedback. Set to false once a theme is chosen.
-export const showThemePicker = true;
+// Slate is the chosen theme, so the picker is hidden. Set to true to bring it back for feedback
+// (?theme=<name> links still preview a theme without it).
+export const showThemePicker = false;

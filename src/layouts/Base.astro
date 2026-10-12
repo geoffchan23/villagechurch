@@ -89,15 +89,18 @@ const graph = {
     <script type="application/ld+json" set:html={JSON.stringify(graph)} />
     <slot name="head" />
     {isPreview && <meta name="robots" content="noindex" />}
-    <script is:inline>
+    <script is:inline define:vars={{ pickable: showThemePicker }}>
       // Apply the chosen theme before first paint (and again after each page swap).
+      // With the picker hidden, only a ?theme= link previews another theme, and nothing is remembered.
       (function () {
         function apply() {
           var t = new URLSearchParams(location.search).get('theme');
-          try {
-            if (t) localStorage.setItem('vc:theme', t);
-            else t = localStorage.getItem('vc:theme');
-          } catch (e) {}
+          if (pickable) {
+            try {
+              if (t) localStorage.setItem('vc:theme', t);
+              else t = localStorage.getItem('vc:theme');
+            } catch (e) {}
+          }
           if (t) document.documentElement.dataset.theme = t;
         }
         apply();
@@ -162,7 +165,7 @@ const graph = {
           <p class="site-footer__label">Get in touch</p>
           <p>
             <a href={`mailto:${church.email}`}>{church.email}</a><br />
-            <a href={church.phoneHref}>{church.phone}</a>
+            <a href={church.phoneHref}>{church.phone}</a> · <a href={church.smsHref}>Text us</a>
           </p>
         </div>
         <div>
