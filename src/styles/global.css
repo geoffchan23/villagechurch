@@ -819,6 +819,45 @@ p {
   border-left: 6px solid var(--accent);
   background-image: none;
 }
+/* The light eyebrow chip would wash out on the navy card; use a dark chip with bright text. */
+:root:root[data-theme='slate'] .latest__card .eyebrow {
+  background: rgb(143 214 223 / 0.14);
+  color: #8fd6df;
+  line-height: 1.4;
+}
+/* Phones: centred hero, larger headline, tagline stacked rather than wrapping raggedly. */
+@media (max-width: 640px) {
+  :root[data-theme='slate'] .hero__content {
+    text-align: center;
+    padding-block: 5rem 3rem;
+  }
+  :root[data-theme='slate'] .hero__tag {
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    letter-spacing: 0.24em;
+    margin-bottom: 1.25rem;
+  }
+  :root[data-theme='slate'] .hero h1 {
+    font-size: clamp(3rem, 13vw, 4.5rem);
+    line-height: 1;
+    max-width: none;
+    text-wrap: balance;
+  }
+  :root[data-theme='slate'] .hero__lede {
+    font-size: 1.2rem;
+    margin-inline: auto;
+  }
+  :root[data-theme='slate'] .hero__ctas {
+    flex-direction: column;
+    max-width: 22rem;
+    margin-inline: auto;
+  }
+  :root[data-theme='slate'] .hero__ctas .btn {
+    justify-content: center;
+  }
+}
 
 /* Orchard: cream “paper” bands and cards float on the green page. */
 :root[data-theme='orchard'] .section--paper {
