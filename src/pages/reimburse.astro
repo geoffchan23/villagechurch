@@ -1,0 +1,347 @@
+---
+import Base from '../layouts/Base.astro';
+import { reimburse } from '../data/site';
+---
+
+<Base title="Reimbursements" description="Submit church receipts for reimbursement.">
+  <meta slot="head" name="robots" content="noindex, nofollow" />
+  <section class="page-head">
+    <div class="narrow">
+      <span class="eyebrow">Reimbursements</span>
+      <h1>Get paid back for church purchases</h1>
+      <p class="lede">Log in, add your receipts and tell us what they were for. We’ll check them and add them to the next cheque run.</p>
+    </div>
+  </section>
+
+  <section class="section section--paper">
+    <div class="narrow" id="rb" data-endpoint={reimburse.endpoint} data-contact={reimburse.contact}>
+      {!reimburse.endpoint && <p class="card">Reimbursements aren’t open online yet. Please email <a href={`mailto:${reimburse.contact}`}>{reimburse.contact}</a>.</p>}
+
+      <form class="card rb-login" id="rb-login" hidden>
+        <h2>Log in</h2>
+        <label>Email <input name="email" type="email" autocomplete="username" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <p class="rb-msg" role="alert"></p>
+        <button class="btn" type="submit">Log in</button>
+        <p class="rb-small">No account, or forgot your password? Email <a href={`mailto:${reimburse.contact}?subject=Reimbursement%20login`}>{reimburse.contact}</a>.</p>
+      </form>
+
+      <form class="card rb-form" id="rb-form" hidden>
+        <div class="rb-who">
+          <span>Logged in as <strong data-name></strong></span>
+          <button type="button" class="rb-link" data-logout>Log out</button>
+        </div>
+
+        <fieldset>
+          <legend>1. Receipts</legend>
+          <p class="rb-small">Photos, PDFs or a spreadsheet. Add every receipt for this claim. Mark or cross out anything personal on the receipt.</p>
+          <label class="rb-drop">
+            <input type="file" multiple accept="image/*,.heic,.heif,application/pdf,.csv,.xlsx,.xls,.ods" />
+            <span><strong>Choose files</strong> or drop them here</span>
+          </label>
+          <ul class="rb-files"></ul>
+        </fieldset>
+
+        <fieldset>
+          <legend>2. Details</legend>
+          <div class="rb-row">
+            <label>Purchase date <input name="date" type="date" required /></label>
+            <label>Store / payee <input name="payee" required placeholder="e.g. No Frills" /></label>
+          </div>
+          <label>Category <select name="category" required><option value="">Choose…</option></select></label>
+          <p class="rb-small" data-cat-help></p>
+          <label>What was it for? <input name="purpose" required placeholder="e.g. Alpha dinner, Oct 15" /></label>
+          <div class="rb-row">
+            <label>Amount to pay you back (CAD)
+              <input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="0.00" />
+            </label>
+            <label>Receipts are in
+              <select name="currency">
+                <option value="CAD">Canadian dollars</option>
+                <option value="USD">US dollars</option>
+                <option value="Other">Another currency</option>
+              </select>
+            </label>
+          </div>
+          <p class="rb-small" data-fx hidden>For US or other receipts, enter what your card was charged in Canadian dollars (check your statement).</p>
+          <label>Notes <span class="rb-opt">(optional)</span>
+            <textarea name="notes" rows="3" placeholder="Anything we should know, e.g. which items were personal"></textarea>
+          </label>
+        </fieldset>
+
+        <div class="rb-check" hidden>
+          <h3>Please take a look</h3>
+          <p>Our automatic check spotted something. Fix the claim above and submit again, or explain and submit as is.</p>
+          <ul data-issues></ul>
+          <label>Explanation <textarea name="explanation" rows="3" placeholder="e.g. The receipt is in USD; I entered the CAD amount from my card statement."></textarea></label>
+          <button class="btn btn--ghost" type="button" data-anyway>Submit with this explanation</button>
+        </div>
+
+        <p class="rb-msg" role="alert"></p>
+        <button class="btn" type="submit" data-submit>Check and submit</button>
+      </form>
+
+      <div class="card rb-done" id="rb-done" hidden>
+        <h2>Thanks, that’s submitted</h2>
+        <p>Your claim number is <strong data-id></strong>. We’ll be in touch if we need anything.</p>
+        <button class="btn" type="button" data-again>Submit another</button>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  const MAX_EDGE = 2000;
+
+  function init() {
+    const root = document.getElementById('rb');
+    if (!root || root.dataset.ready) return;
+    root.dataset.ready = '1';
+    const endpoint = root.dataset.endpoint;
+    if (!endpoint) return;
+
+    const loginForm = root.querySelector<HTMLFormElement>('#rb-login')!;
+    const form = root.querySelector<HTMLFormElement>('#rb-form')!;
+    const done = root.querySelector<HTMLElement>('#rb-done')!;
+    const fileInput = form.querySelector<HTMLInputElement>('input[type=file]')!;
+    const fileList = form.querySelector('.rb-files')!;
+    const checkBox = form.querySelector<HTMLElement>('.rb-check')!;
+    const submitBtn = form.querySelector<HTMLButtonElement>('[data-submit]')!;
+    let files: { name: string; type: string; data: string; size: number }[] = [];
+    let categories: { name: string; description: string }[] = [];
+
+    const store = {
+      get: () => { try { return sessionStorage.getItem('rb-token'); } catch { return null; } },
+      set: (t: string) => { try { sessionStorage.setItem('rb-token', t); } catch {} },
+      clear: () => { try { sessionStorage.removeItem('rb-token'); } catch {} },
+    };
+    let token = store.get();
+
+    async function call(body: Record<string, unknown>) {
+      // text/plain keeps this a "simple" request, so Apps Script doesn't need to answer a CORS preflight.
+      const res = await fetch(endpoint!, { method: 'POST', body: JSON.stringify({ ...body, token }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+      const data = await res.json();
+      if (data.error === 'session') { logout(); throw new Error(data.message); }
+      return data;
+    }
+
+    function show(el: HTMLElement) {
+      for (const x of [loginForm, form, done]) x.hidden = x !== el;
+    }
+
+    function msg(el: HTMLElement, text: string) {
+      el.querySelector<HTMLElement>('.rb-msg')!.textContent = text;
+    }
+
+    function signedIn(data: { name: string; categories: typeof categories }) {
+      categories = data.categories;
+      form.querySelector('[data-name]')!.textContent = data.name;
+      const select = form.querySelector<HTMLSelectElement>('select[name=category]')!;
+      select.length = 1;
+      for (const c of categories) select.add(new Option(c.name, c.name));
+      show(form);
+    }
+
+    function logout() {
+      token = null;
+      store.clear();
+      show(loginForm);
+    }
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(loginForm);
+      const btn = loginForm.querySelector('button')!;
+      btn.disabled = true;
+      msg(loginForm, '');
+      try {
+        const data = await call({ action: 'login', email: fd.get('email'), password: fd.get('password') });
+        if (!data.ok) return msg(loginForm, data.message);
+        token = data.token;
+        store.set(data.token);
+        signedIn(data);
+      } catch {
+        msg(loginForm, 'Couldn’t reach the server. Check your connection and try again.');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    form.querySelector('[data-logout]')!.addEventListener('click', logout);
+
+    form.querySelector('select[name=category]')!.addEventListener('change', (e) => {
+      const c = categories.find((x) => x.name === (e.target as HTMLSelectElement).value);
+      form.querySelector('[data-cat-help]')!.textContent = c?.description ?? '';
+    });
+
+    form.querySelector('select[name=currency]')!.addEventListener('change', (e) => {
+      form.querySelector<HTMLElement>('[data-fx]')!.hidden = (e.target as HTMLSelectElement).value === 'CAD';
+    });
+
+    // Any edit after a check means the next submit re-checks, so hide the old result.
+    form.addEventListener('input', (e) => {
+      if ((e.target as HTMLElement).getAttribute('name') !== 'explanation') checkBox.hidden = true;
+    });
+
+    // ----- Files -----
+
+    const drop = form.querySelector<HTMLElement>('.rb-drop')!;
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('is-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('is-over');
+      addFiles(e.dataTransfer?.files);
+    });
+    fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
+
+    async function addFiles(list: FileList | null | undefined) {
+      if (!list) return;
+      checkBox.hidden = true;
+      for (const f of Array.from(list)) {
+        files.push(await prepare(f));
+        renderFiles();
+      }
+    }
+
+    function renderFiles() {
+      fileList.replaceChildren(...files.map((f, i) => {
+        const li = document.createElement('li');
+        li.textContent = `${f.name} · ${(f.size / 1024 / 1024).toFixed(1)} MB `;
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'rb-link';
+        rm.textContent = 'Remove';
+        rm.onclick = () => { files.splice(i, 1); checkBox.hidden = true; renderFiles(); };
+        li.append(rm);
+        return li;
+      }));
+    }
+
+    /** Shrinks photos so uploads are quick; PDFs, spreadsheets and anything the browser can't decode go as-is. */
+    async function prepare(file: File) {
+      if (file.type.startsWith('image/') && file.type !== 'image/gif') {
+        try {
+          const bmp = await createImageBitmap(file);
+          const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(bmp.width * scale);
+          canvas.height = Math.round(bmp.height * scale);
+          canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+          const url = canvas.toDataURL('image/jpeg', 0.85);
+          const data = url.split(',')[1];
+          return { name: file.name.replace(/\.\w+$/, '') + '.jpg', type: 'image/jpeg', data, size: data.length * 0.75 };
+        } catch { /* fall through and send the original */ }
+      }
+      const data = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(',')[1]);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+      return { name: file.name, type: file.type || guessType(file.name), data, size: file.size };
+    }
+
+    function guessType(name: string) {
+      const ext = name.split('.').pop()?.toLowerCase();
+      return ({ csv: 'text/csv', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel', ods: 'application/vnd.oasis.opendocument.spreadsheet', heic: 'image/heic', heif: 'image/heif', pdf: 'application/pdf' } as Record<string, string>)[ext ?? ''] ?? 'application/octet-stream';
+    }
+
+    // ----- Submit -----
+
+    async function send(confirm: boolean) {
+      msg(form, '');
+      if (!form.reportValidity()) return;
+      if (!files.length) return msg(form, 'Please add at least one receipt.');
+      const fd = new FormData(form);
+      const claim = Object.fromEntries(['date', 'payee', 'category', 'purpose', 'amount', 'currency', 'notes'].map((k) => [k, fd.get(k)]));
+      const explanation = String(fd.get('explanation') || '').trim();
+      if (confirm && !explanation) return msg(form, 'Please add a short explanation first.');
+
+      const buttons = form.querySelectorAll<HTMLButtonElement>('[data-submit], [data-anyway]');
+      buttons.forEach((b) => (b.disabled = true));
+      submitBtn.textContent = 'Checking your receipts…';
+      try {
+        const data = await call({ action: 'submit', claim, files: files.map(({ name, type, data }) => ({ name, type, data })), confirm, explanation });
+        if (!data.ok) return msg(form, data.message);
+        if (!data.saved) {
+          const ul = checkBox.querySelector('[data-issues]')!;
+          ul.replaceChildren(...data.check.issues.map((i: { severity: string; detail: string }) => {
+            const li = document.createElement('li');
+            li.className = 'rb-issue--' + i.severity;
+            li.textContent = i.detail;
+            return li;
+          }));
+          checkBox.hidden = false;
+          checkBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+        done.querySelector('[data-id]')!.textContent = data.id;
+        show(done);
+        done.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch (err) {
+        msg(form, err instanceof Error && err.message ? err.message : 'Couldn’t reach the server. Please try again.');
+      } finally {
+        buttons.forEach((b) => (b.disabled = false));
+        submitBtn.textContent = 'Check and submit';
+      }
+    }
+
+    form.addEventListener('submit', (e) => { e.preventDefault(); send(false); });
+    form.querySelector('[data-anyway]')!.addEventListener('click', () => send(true));
+
+    done.querySelector('[data-again]')!.addEventListener('click', () => {
+      form.reset();
+      files = [];
+      renderFiles();
+      checkBox.hidden = true;
+      form.querySelector<HTMLElement>('[data-fx]')!.hidden = true;
+      form.querySelector('[data-cat-help]')!.textContent = '';
+      show(form);
+    });
+
+    // Resume a session from earlier in this tab.
+    if (token) {
+      call({ action: 'me' }).then((d) => (d.ok ? signedIn(d) : logout())).catch(logout);
+    } else {
+      show(loginForm);
+    }
+  }
+
+  document.addEventListener('astro:page-load', init);
+</script>
+
+<style>
+  .card h2 { margin-top: 0; }
+  form { display: grid; gap: 1rem; }
+  fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.9rem; }
+  legend { font: 600 1.15rem/1.3 var(--font-heading, inherit); color: var(--heading); margin-bottom: 0.4rem; padding: 0; }
+  label { display: grid; gap: 0.35rem; font-weight: 600; font-size: 0.95rem; }
+  input, select, textarea {
+    font: inherit; font-weight: 400; color: var(--text); background: var(--bg);
+    border: max(1px, var(--border-w)) solid var(--line); border-radius: calc(var(--radius) / 2);
+    padding: 0.65rem 0.75rem; width: 100%; box-sizing: border-box;
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-strong); outline-offset: 1px; }
+  .rb-row { display: grid; gap: 0.9rem; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+  .rb-small { font-size: 0.88rem; color: var(--muted); margin: 0; }
+  .rb-opt { font-weight: 400; color: var(--muted); }
+  .rb-msg { color: var(--highlight); margin: 0; min-height: 1em; }
+  .rb-msg:empty { display: none; }
+  .rb-who { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; font-size: 0.95rem; }
+  /* :global because the Remove buttons and issue items are created in script, outside Astro's scoping. */
+  :global(.rb-link) { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.9rem; }
+  .rb-drop {
+    position: relative; display: block; text-align: center; padding: 1.6rem 1rem; cursor: pointer;
+    border: 2px dashed var(--line); border-radius: var(--radius); font-weight: 400; background: var(--bg);
+  }
+  .rb-drop.is-over, .rb-drop:focus-within { border-color: var(--accent-strong); }
+  .rb-drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .rb-files { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.35rem; font-size: 0.92rem; overflow-wrap: anywhere; }
+  .rb-check { border-left: 4px solid var(--highlight); padding: 0.4rem 0 0.4rem 1rem; display: grid; gap: 0.7rem; }
+  .rb-check h3, .rb-check p { margin: 0; }
+  .rb-check ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.4rem; }
+  :global(.rb-issue--problem) { font-weight: 600; }
+  .rb-done h2 { margin-top: 0; }
+  [hidden] { display: none !important; }
+</style>

@@ -14,8 +14,8 @@ export default defineConfig({
   prefetch: { prefetchAll: true },
   integrations: [
     sitemap({
-      // Redirect stubs for old WordPress URLs aren't real pages.
-      filter: (page) => !/\/(about-us|our-beliefs|kids-ministry|resources|events|hello-world)\/$/.test(page),
+      // Redirect stubs for old WordPress URLs aren't real pages, and /reimburse/ is for members only.
+      filter: (page) => !/\/(about-us|our-beliefs|kids-ministry|resources|events|hello-world|reimburse)\/$/.test(page),
     }),
   ],
   // Keep links from the old WordPress site working.

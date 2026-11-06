@@ -1,0 +1,372 @@
+/**
+ * Village Church Newcastle: receipt reimbursement backend.
+ *
+ * Bound to the "Village Church Newcastle - Expenses" spreadsheet and deployed as a web app.
+ * The /reimburse/ page on the website posts JSON here (as text/plain, so browsers skip the
+ * CORS preflight). Each submission lands as a row in the Reimbursements tab, with its files in
+ * a per-claim folder and an automatic receipt check from OpenAI.
+ *
+ * Settings live in Project Settings → Script properties:
+ *   OPENAI_API_KEY   required for the receipt check (submissions still work without it)
+ *   OPENAI_MODEL     optional, defaults to gpt-5-mini
+ *   NOTIFY_EMAIL     optional, comma-separated; gets an email for every new claim
+ *   SUBMISSIONS_FOLDER_ID  written by setup()
+ *
+ * Who can log in is managed in the Submitters tab: Name, Email, Password, Active.
+ */
+
+const SUBMITTERS = 'Submitters';
+const CLAIMS = 'Reimbursements';
+const CATEGORIES = 'Categories';
+const FINANCE_FOLDER_ID = '1xUnbkQEw_1ACkokCkgC9FemJZEvqU7TZ'; // "Village Church Finances" in Drive
+const SESSION_HOURS = 6;
+const MAX_BYTES = 30 * 1024 * 1024;
+
+const CLAIM_HEADERS = [
+  'Submitted', 'Claim ID', 'Name', 'Email', 'Purchase date', 'Store / payee', 'Category',
+  'What it was for', 'Amount claimed (CAD)', 'Receipt currency', 'Receipts total (auto-read)',
+  'Check', 'Issues found', "Submitter's explanation", 'Receipts', 'Notes from submitter',
+  'Status', 'Reviewer notes', 'Cheque #',
+];
+const STATUSES = ['Pending', 'Approved', 'Needs info', 'Rejected', 'Paid'];
+// Image types the OpenAI API reads; anything else is noted rather than checked.
+const MODEL_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const SHEET_TYPES = [
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'application/vnd.oasis.opendocument.spreadsheet',
+];
+
+// ---------- One-time setup (run from the editor) ----------
+
+function setup() {
+  const ss = SpreadsheetApp.getActive();
+
+  let subs = ss.getSheetByName(SUBMITTERS);
+  if (!subs) {
+    subs = ss.insertSheet(SUBMITTERS);
+    subs.getRange(1, 1, 1, 5).setValues([['Name', 'Email', 'Password', 'Active', 'Notes']]).setFontWeight('bold');
+    subs.setFrozenRows(1);
+    subs.getRange('D2:D200').insertCheckboxes();
+    subs.setColumnWidth(2, 240);
+    subs.setColumnWidth(5, 320);
+  }
+
+  let claims = ss.getSheetByName(CLAIMS);
+  if (!claims) {
+    claims = ss.insertSheet(CLAIMS);
+    claims.getRange(1, 1, 1, CLAIM_HEADERS.length).setValues([CLAIM_HEADERS]).setFontWeight('bold');
+    claims.setFrozenRows(1);
+    claims.setFrozenColumns(1);
+    const rows = claims.getMaxRows() - 1;
+    claims.getRange(2, 17, rows, 1).setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).build());
+    claims.getRange(2, 9, rows, 1).setNumberFormat('$#,##0.00');
+    claims.getRange(2, 1, rows, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+    claims.getRange(2, 13, rows, 2).setWrap(true);
+    claims.setColumnWidth(13, 360);
+    claims.setColumnWidth(14, 240);
+    const check = claims.getRange(2, 12, rows, 1);
+    const status = claims.getRange(2, 17, rows, 1);
+    claims.setConditionalFormatRules([
+      rule(check, 'OK', '#d9ead3'), rule(check, 'Check', '#fff2cc'), rule(check, 'Problem', '#f4cccc'),
+      rule(status, 'Approved', '#d9ead3'), rule(status, 'Paid', '#cfe2f3'),
+      rule(status, 'Needs info', '#fff2cc'), rule(status, 'Rejected', '#f4cccc'),
+    ]);
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('SUBMISSIONS_FOLDER_ID')) {
+    const folder = DriveApp.getFolderById(FINANCE_FOLDER_ID).createFolder('Reimbursement Submissions');
+    props.setProperty('SUBMISSIONS_FOLDER_ID', folder.getId());
+  }
+}
+
+function rule(range, text, color) {
+  return SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(text).setBackground(color).setRanges([range]).build();
+}
+
+// ---------- Web app ----------
+
+function doGet() {
+  return json({ ok: true, service: 'Village Church reimbursements' });
+}
+
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    if (body.action === 'login') return json(login(body));
+    const user = userForToken(body.token);
+    if (!user) return json({ ok: false, error: 'session', message: 'Please log in again.' });
+    if (body.action === 'me') return json({ ok: true, name: user.name, email: user.email, categories: categoryList() });
+    if (body.action === 'submit') return json(submit(user, body));
+    return json({ ok: false, message: 'Unknown action.' });
+  } catch (err) {
+    console.error(err && err.stack || err);
+    return json({ ok: false, message: 'Something went wrong on our end. Please try again, or email the treasurer.' });
+  }
+}
+
+function json(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ---------- Login ----------
+
+function login(body) {
+  const email = String(body.email || '').trim().toLowerCase();
+  const cache = CacheService.getScriptCache();
+  const failKey = 'fail_' + email;
+  const fails = Number(cache.get(failKey) || 0);
+  if (fails >= 5) return { ok: false, message: 'Too many attempts. Please wait 15 minutes and try again.' };
+
+  const user = findSubmitter(email);
+  if (!user || !user.active || user.password === '' || String(body.password || '') !== user.password) {
+    cache.put(failKey, String(fails + 1), 15 * 60);
+    return { ok: false, message: 'That email and password don’t match an active account.' };
+  }
+  cache.remove(failKey);
+  const token = Utilities.getUuid();
+  cache.put('sess_' + token, email, SESSION_HOURS * 3600);
+  return { ok: true, token, name: user.name, email, categories: categoryList() };
+}
+
+function userForToken(token) {
+  if (!token) return null;
+  const email = CacheService.getScriptCache().get('sess_' + token);
+  const user = email && findSubmitter(email);
+  return user && user.active ? user : null; // removing someone from the sheet ends their session
+}
+
+function findSubmitter(email) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SUBMITTERS);
+  if (!sheet || !email) return null;
+  const rows = sheet.getDataRange().getDisplayValues().slice(1);
+  const row = rows.find(r => String(r[1]).trim().toLowerCase() === email);
+  if (!row) return null;
+  return { name: String(row[0]).trim(), email, password: String(row[2]), active: String(row[3]).toUpperCase() === 'TRUE' };
+}
+
+function categoryList() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(CATEGORIES);
+  if (!sheet) return [];
+  return sheet.getDataRange().getDisplayValues().slice(1)
+    .filter(r => r[0] && !/^(Unsplit|Bank Fees|Sunday Rent)/.test(r[0]))
+    .map(r => ({ name: r[0], description: r[2] || '' }))
+    .concat([{ name: 'Other', description: 'Anything that doesn’t fit the categories above. Explain in “What it was for”.' }]);
+}
+
+// ---------- Submit ----------
+
+/**
+ * Runs the receipt check, then either returns the issues for the submitter to fix or explain
+ * (nothing saved yet), or saves the claim. Check results are cached by a hash of the claim,
+ * so "submit anyway" doesn't pay for a second model call.
+ */
+function submit(user, body) {
+  const claim = cleanClaim(body.claim || {});
+  const files = (body.files || []).filter(f => f && f.data);
+  const missing = ['date', 'payee', 'category', 'purpose'].filter(k => !claim[k]);
+  if (missing.length || !(claim.amount > 0)) return { ok: false, message: 'Please fill in every required field.' };
+  if (!files.length) return { ok: false, message: 'Please attach at least one receipt.' };
+  const size = files.reduce((n, f) => n + f.data.length * 0.75, 0);
+  if (size > MAX_BYTES) return { ok: false, message: 'Those files are too large together (30 MB max). Try fewer pages or smaller photos.' };
+
+  const blobs = files.map(f => Utilities.newBlob(Utilities.base64Decode(f.data), f.type || 'application/octet-stream', f.name || 'receipt'));
+  const hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify([user.email, claim, files.map(f => f.data)])));
+  const cache = CacheService.getScriptCache();
+  let check = JSON.parse(cache.get('chk_' + hash) || 'null');
+  if (!check) {
+    check = checkClaim(user, claim, blobs);
+    cache.put('chk_' + hash, JSON.stringify(check), 3600);
+  }
+
+  const explanation = String(body.explanation || '').trim();
+  if (check.issues.length && !body.confirm) return { ok: true, saved: false, check };
+  if (check.issues.length && !explanation) return { ok: false, message: 'Please add a short explanation before submitting anyway.' };
+
+  const id = saveClaim(user, claim, blobs, check, explanation);
+  return { ok: true, saved: true, id, check };
+}
+
+function cleanClaim(c) {
+  const s = v => String(v || '').trim().slice(0, 1000);
+  return {
+    date: s(c.date), payee: s(c.payee), category: s(c.category), purpose: s(c.purpose),
+    amount: Math.round(Number(c.amount) * 100) / 100, currency: s(c.currency) || 'CAD', notes: s(c.notes),
+  };
+}
+
+function saveClaim(user, claim, blobs, check, explanation) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = SpreadsheetApp.getActive().getSheetByName(CLAIMS);
+    const id = 'R-' + String(sheet.getLastRow()).padStart(4, '0');
+    const root = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('SUBMISSIONS_FOLDER_ID'));
+    const folder = root.createFolder(`${id} ${claim.date} ${user.name} $${claim.amount.toFixed(2)}`);
+    blobs.forEach(b => folder.createFile(b));
+    const link = `=HYPERLINK("${folder.getUrl()}","${blobs.length} file${blobs.length > 1 ? 's' : ''}")`;
+    sheet.appendRow([
+      new Date(), id, user.name, user.email, claim.date, claim.payee, claim.category, claim.purpose,
+      claim.amount, claim.currency, check.receiptsTotal, check.verdict, formatIssues(check), explanation,
+      link, claim.notes, 'Pending', '', '',
+    ]);
+    notify(id, user, claim, check);
+    return id;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function formatIssues(check) {
+  if (check.error) return check.error;
+  if (!check.issues.length) return check.summary || '';
+  return check.issues.map(i => '• ' + i.detail).join('\n');
+}
+
+function notify(id, user, claim, check) {
+  const to = PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL');
+  if (!to) return;
+  MailApp.sendEmail(to, `Reimbursement ${id}: ${user.name}, $${claim.amount.toFixed(2)} (${check.verdict})`,
+    `${user.name} submitted $${claim.amount.toFixed(2)} for ${claim.purpose} (${claim.category}).\n\n` +
+    `Check: ${check.verdict}\n${formatIssues(check)}\n\nReview it in the ${CLAIMS} tab:\n${SpreadsheetApp.getActive().getUrl()}`);
+}
+
+// ---------- Receipt check ----------
+
+function checkClaim(user, claim, blobs) {
+  const issues = duplicateIssues(user, claim);
+  const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
+  if (!key) {
+    return { verdict: issues.length ? 'Check' : 'Not checked', issues, receiptsTotal: '', summary: '',
+      error: issues.length ? '' : 'Automatic check is off (no API key set).' };
+  }
+
+  const parts = [];
+  blobs.forEach(b => {
+    const type = b.getContentType();
+    const name = b.getName();
+    if (MODEL_IMAGE_TYPES.includes(type)) {
+      parts.push({ type: 'input_text', text: `File: ${name}` });
+      parts.push({ type: 'input_image', image_url: `data:${type};base64,${Utilities.base64Encode(b.getBytes())}`, detail: 'high' });
+    } else if (type === 'application/pdf') {
+      parts.push({ type: 'input_file', filename: name, file_data: `data:application/pdf;base64,${Utilities.base64Encode(b.getBytes())}` });
+    } else if (SHEET_TYPES.includes(type) || /\.(csv|xlsx?|ods)$/i.test(name)) {
+      parts.push({ type: 'input_text', text: `File: ${name} (spreadsheet contents)\n${spreadsheetText(b)}` });
+    } else {
+      issues.push({ severity: 'check', type: 'unreadable', detail: `${name} couldn’t be checked automatically (${type || 'unknown type'}). Please review it by hand.` });
+    }
+  });
+
+  let result;
+  try {
+    result = callOpenAI(key, claim, parts);
+  } catch (err) {
+    console.error(err);
+    issues.push({ severity: 'check', type: 'check_failed', detail: 'The automatic receipt check didn’t run. Please review these receipts by hand.' });
+    return { verdict: 'Check', issues, receiptsTotal: '', summary: '' };
+  }
+
+  issues.push(...result.issues);
+  const verdict = issues.some(i => i.severity === 'problem') ? 'Problem' : issues.length ? 'Check' : 'OK';
+  const total = result.receipts_total == null ? '' : `${result.receipts_total.toFixed(2)} ${result.receipts_currency || ''}`.trim();
+  return { verdict, issues, receiptsTotal: total, summary: result.summary, receipts: result.receipts };
+}
+
+function duplicateIssues(user, claim) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(CLAIMS);
+  const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 17).getValues() : [];
+  const dup = rows.find(r => String(r[3]).toLowerCase() === user.email && Number(r[8]) === claim.amount &&
+    String(r[5]).toLowerCase() === claim.payee.toLowerCase() && r[16] !== 'Rejected');
+  return dup ? [{ severity: 'check', type: 'duplicate', detail: `This looks like claim ${dup[1]}, already submitted for the same store and amount.` }] : [];
+}
+
+/** Converts a spreadsheet upload to CSV-ish text the model can read. */
+function spreadsheetText(blob) {
+  if (blob.getContentType() === 'text/csv' || /\.csv$/i.test(blob.getName())) return blob.getDataAsString().slice(0, 20000);
+  const tmp = Drive.Files.create({ name: 'tmp ' + blob.getName(), mimeType: MimeType.GOOGLE_SHEETS }, blob);
+  try {
+    return SpreadsheetApp.openById(tmp.id).getSheets().map(s =>
+      `# ${s.getName()}\n` + s.getDataRange().getDisplayValues().map(r => r.join(',')).join('\n')).join('\n\n').slice(0, 20000);
+  } finally {
+    DriveApp.getFileById(tmp.id).setTrashed(true);
+  }
+}
+
+function callOpenAI(key, claim, parts) {
+  const category = categoryList().find(c => c.name === claim.category);
+  const prompt = [
+    'You check church expense reimbursement claims for Village Church Newcastle, in Ontario, Canada.',
+    'A volunteer bought things for the church and wants to be paid back. Compare what they typed with the attached receipts and report anything the treasurer should look at.',
+    'Reimbursements are paid in Canadian dollars. Ontario HST is 13%; groceries are mostly tax-free.',
+    '',
+    'The claim as entered:',
+    `- Purchase date: ${claim.date}`,
+    `- Store / payee: ${claim.payee}`,
+    `- Category: ${claim.category}${category ? ' (' + category.description + ')' : ''}`,
+    `- What it was for: ${claim.purpose}`,
+    `- Amount claimed: $${claim.amount.toFixed(2)} CAD`,
+    `- Currency on receipts (per submitter): ${claim.currency}`,
+    `- Notes: ${claim.notes || '(none)'}`,
+    '',
+    'Look for these, and only report real problems:',
+    '- amount_mismatch: the amount claimed is more than the receipts total. Claiming less is fine when personal items were left out, but say so if the gap is not explained.',
+    '- currency: a receipt is in USD or another currency but the claim looks like the foreign amount was entered as CAD, or the submitter marked CAD for a foreign receipt. A converted amount within about 10% of the expected exchange rate is fine.',
+    '- personal_items: items unlikely to be church purchases for this purpose (personal care, alcohol, clothing, household items, items for one family). Name the items and amounts. Hand-drawn stars, ticks or crossings-out on a receipt usually mark which lines are claimed; respect them.',
+    '- date: the receipt date is far from the date entered, or more than 90 days old.',
+    '- not_a_receipt: an order confirmation, cart, or bank screenshot rather than a proof of payment, or a file that is not a receipt at all.',
+    '- unreadable: a receipt that is too faded, cropped or blurry to read the total.',
+    '- payee: the store on the receipts doesn’t match the store entered.',
+    '- policy: anything in the category note above that the claim breaks (for example a cap).',
+    'Use severity "problem" for a clear error the treasurer must fix, "check" for something worth a look. Write each detail as one plain sentence addressed to the submitter, with amounts.',
+    'If everything matches, return an empty issues list.',
+  ].join('\n');
+
+  const schema = {
+    type: 'object', additionalProperties: false,
+    required: ['receipts', 'receipts_total', 'receipts_currency', 'issues', 'summary'],
+    properties: {
+      receipts: { type: 'array', items: { type: 'object', additionalProperties: false,
+        required: ['file', 'store', 'date', 'currency', 'total'],
+        properties: { file: { type: 'string' }, store: { type: 'string' }, date: { type: 'string' },
+          currency: { type: 'string' }, total: { type: ['number', 'null'] } } } },
+      receipts_total: { type: ['number', 'null'] },
+      receipts_currency: { type: 'string' },
+      issues: { type: 'array', items: { type: 'object', additionalProperties: false,
+        required: ['severity', 'type', 'detail'],
+        properties: { severity: { type: 'string', enum: ['problem', 'check'] },
+          type: { type: 'string', enum: ['amount_mismatch', 'currency', 'personal_items', 'date', 'not_a_receipt', 'unreadable', 'payee', 'policy', 'other'] },
+          detail: { type: 'string' } } } },
+      summary: { type: 'string' },
+    },
+  };
+
+  const model = PropertiesService.getScriptProperties().getProperty('OPENAI_MODEL') || 'gpt-5-mini';
+  const payload = {
+    model,
+    input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }, ...parts] }],
+    text: { format: { type: 'json_schema', name: 'receipt_check', strict: true, schema } },
+  };
+  if (/^(gpt-5|o\d)/.test(model)) payload.reasoning = { effort: 'low' };
+
+  const res = UrlFetchApp.fetch('https://api.openai.com/v1/responses', {
+    method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + key },
+    payload: JSON.stringify(payload), muteHttpExceptions: true,
+  });
+  if (res.getResponseCode() !== 200) throw new Error(`OpenAI ${res.getResponseCode()}: ${res.getContentText().slice(0, 500)}`);
+  const out = JSON.parse(res.getContentText());
+  const text = (out.output || []).flatMap(o => o.content || []).find(c => c.type === 'output_text');
+  if (!text) throw new Error('OpenAI returned no text: ' + res.getContentText().slice(0, 500));
+  return JSON.parse(text.text);
+}
+
+/** Run from the editor after setting OPENAI_API_KEY to confirm the key and model work. */
+function testOpenAI() {
+  const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
+  const r = callOpenAI(key, { date: '2026-10-01', payee: 'Test', category: 'Other', purpose: 'Test', amount: 1, currency: 'CAD', notes: '' },
+    [{ type: 'input_text', text: 'No receipts attached; this is a connection test.' }]);
+  console.log(JSON.stringify(r, null, 2));
+}

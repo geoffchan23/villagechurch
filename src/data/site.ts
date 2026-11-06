@@ -161,3 +161,11 @@ export const defaultTheme = 'slate';
 // Slate is the chosen theme, so the picker is hidden. Set to true to bring it back for feedback
 // (?theme=<name> links still preview a theme without it).
 export const showThemePicker = false;
+
+// Receipt reimbursements (/reimburse/). The page talks to the Apps Script web app attached to the
+// expenses spreadsheet (source in apps-script/reimburse/). Who can log in is managed in that
+// spreadsheet's Submitters tab. Paste the web app's /exec URL here after deploying it.
+export const reimburse = {
+  endpoint: 'https://script.google.com/macros/s/AKfycbzIQrFwFJlloRa8x7ZruJlbdBGJt0edHYZT40gXdvwoYRDGtv-2OtHh7rM2AvNq_ztI/exec',
+  contact: 'info@villagechurch.ca',
+};
