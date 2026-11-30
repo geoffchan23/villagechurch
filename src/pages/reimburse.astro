@@ -112,6 +112,10 @@ import { reimburse } from '../data/site';
       <div class="card rb-done" id="rb-done" hidden>
         <h2>Thanks, that’s submitted</h2>
         <p>Your claim number is <strong data-id></strong>. We’ll be in touch if we need anything.</p>
+        <div class="rb-warnings" hidden>
+          <p class="rb-small"><strong>Noted for the treasurer</strong></p>
+          <ul data-warnings></ul>
+        </div>
         <button class="btn" type="button" data-again>Submit another</button>
       </div>
     </div>
@@ -455,6 +459,13 @@ import { reimburse } from '../data/site';
           return;
         }
         done.querySelector('[data-id]')!.textContent = data.id;
+        const warnings = (data.warnings ?? []) as Issue[];
+        done.querySelector('[data-warnings]')!.replaceChildren(...warnings.map((w) => {
+          const li = document.createElement('li');
+          li.textContent = w.detail;
+          return li;
+        }));
+        done.querySelector<HTMLElement>('.rb-warnings')!.hidden = !warnings.length;
         show(done);
         done.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } catch (err) {
@@ -571,5 +582,7 @@ import { reimburse } from '../data/site';
   @keyframes rb-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .rb-spinner { animation-duration: 2.5s; } }
   .rb-done h2 { margin-top: 0; }
+  .rb-warnings { border-left: 4px solid #b26a00; padding: 0.2rem 0 0.2rem 0.9rem; margin-bottom: 1rem; display: grid; gap: 0.3rem; }
+  .rb-warnings ul { margin: 0; padding-left: 1.1rem; font-size: 0.92rem; }
   [hidden] { display: none !important; }
 </style>

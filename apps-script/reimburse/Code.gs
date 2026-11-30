@@ -30,6 +30,9 @@ const CLAIM_HEADERS = [
   'Status', 'Reviewer notes', 'Cheque #',
 ];
 const STATUSES = ['Pending', 'Approved', 'Needs info', 'Rejected', 'Paid'];
+// Only these stop a submission. Everything else (caps, personal items, store name, old dates,
+// possible duplicates) is a warning: shown to the submitter, noted for the treasurer, never blocking.
+const BLOCKING_TYPES = ['amount_mismatch', 'currency', 'not_a_receipt', 'unreadable'];
 // Image types the OpenAI API reads; anything else is noted rather than checked.
 const MODEL_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const SHEET_TYPES = [
@@ -200,15 +203,21 @@ function submit(user, body) {
     if (!check.failed) cache.put('chk_' + hash, JSON.stringify(check), 3600);
   }
 
-  // Only ask the submitter about issues they can act on. Internal notes (check didn't run, a file
-  // type the model can't read) go to the treasurer in the sheet and the email instead.
+  // The server decides what blocks, whatever severity the model chose.
+  check.issues.forEach(i => { i.severity = !i.internal && i.severity === 'problem' && BLOCKING_TYPES.includes(i.type) ? 'problem' : 'check'; });
+  if (!check.failed && check.verdict !== 'Not checked') {
+    check.verdict = check.issues.some(i => i.severity === 'problem') ? 'Problem' : check.issues.length ? 'Check' : 'OK';
+  }
+
+  // Internal notes (check didn't run, a file type the model can't read) go to the treasurer only.
   const userIssues = check.issues.filter(i => !i.internal);
+  const blocking = userIssues.filter(i => i.severity === 'problem');
   const explanation = String(body.explanation || '').trim();
-  if (userIssues.length && !body.confirm) return { ok: true, saved: false, check: { ...check, issues: userIssues } };
-  if (userIssues.length && !explanation) return { ok: false, message: 'Please add a short explanation before submitting anyway.' };
+  if (blocking.length && !body.confirm) return { ok: true, saved: false, check: { ...check, issues: userIssues } };
+  if (blocking.length && !explanation) return { ok: false, message: 'Please add a short explanation before submitting anyway.' };
 
   const id = saveClaim(user, claim, blobs, check, explanation);
-  return { ok: true, saved: true, id, check };
+  return { ok: true, saved: true, id, warnings: userIssues.filter(i => i.severity !== 'problem') };
 }
 
 function cleanClaim(c) {
@@ -452,7 +461,7 @@ function callOpenAI(key, claim, parts) {
     '- unreadable: a receipt that is too faded, cropped or blurry to read the total.',
     '- payee: the store on the receipts doesn’t match the store entered.',
     '- policy: anything in the category note above that the claim breaks (for example a cap).',
-    'Use severity "problem" for a clear error the treasurer must fix, "check" for something worth a look.',
+    'Use severity "problem" only for a clear error: claiming more than the receipts total, a currency mix-up, a file that is not a receipt, or an unreadable total. Use "check" for everything else, including category caps, personal items, store name differences and old dates.',
     'Set field to the one form field the submitter should look at: receipts (the files themselves), date, payee, category, purpose, amount or currency.',
     'Write each detail as one short sentence (under 20 words) shown right under that field. Speak to the submitter as "you", with no greeting or name. Include amounts where they help, e.g. "The receipt total is $84.20 but you entered $111.00."',
     'Report each problem once, on the field that best fixes it.',
