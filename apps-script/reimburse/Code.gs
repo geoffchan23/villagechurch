@@ -70,6 +70,10 @@ function setup() {
     const check = claims.getRange(2, 12, rows, 1);
     const status = claims.getRange(2, 17, rows, 1);
     claims.setConditionalFormatRules([
+      SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo('Not checked').setBackground('#cc0000')
+        .setFontColor('#ffffff').setBold(true).setRanges([check]).build(),
+      SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$L2="Not checked"').setBackground('#fce5cd')
+        .setRanges([claims.getRange(2, 1, rows, CLAIM_HEADERS.length)]).build(),
       rule(check, 'OK', '#d9ead3'), rule(check, 'Check', '#fff2cc'), rule(check, 'Problem', '#f4cccc'),
       rule(status, 'Approved', '#d9ead3'), rule(status, 'Paid', '#cfe2f3'),
       rule(status, 'Needs info', '#fff2cc'), rule(status, 'Rejected', '#f4cccc'),
@@ -169,6 +173,11 @@ function submit(user, body) {
   const files = (body.files || []).filter(f => f && f.data);
   const missing = ['date', 'payee', 'category', 'purpose'].filter(k => !claim[k]);
   if (missing.length || !(claim.amount > 0)) return { ok: false, message: 'Please fill in every required field.' };
+  // Allow a day of slack for time zones; the form already blocks future dates.
+  const tomorrow = Utilities.formatDate(new Date(Date.now() + 864e5), 'America/Toronto', 'yyyy-MM-dd');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(claim.date) || claim.date > tomorrow) {
+    return { ok: true, saved: false, check: { verdict: 'Problem', issues: [{ severity: 'problem', type: 'date', field: 'date', detail: 'The purchase date can’t be in the future.' }] } };
+  }
   if (!files.length) return { ok: false, message: 'Please attach at least one receipt.' };
   const size = files.reduce((n, f) => n + f.data.length * 0.75, 0);
   if (size > MAX_BYTES) return { ok: false, message: 'Those files are too large together (30 MB max). Try fewer pages or smaller photos.' };
@@ -179,13 +188,22 @@ function submit(user, body) {
   const cache = CacheService.getScriptCache();
   let check = JSON.parse(cache.get('chk_' + hash) || 'null');
   if (!check) {
-    check = checkClaim(user, claim, blobs);
-    cache.put('chk_' + hash, JSON.stringify(check), 3600);
+    try {
+      check = checkClaim(user, claim, blobs);
+    } catch (err) {
+      // Never let the receipt check stop a submission.
+      console.error(err && err.stack || err);
+      check = failedCheck([], String(err && err.message || err));
+    }
+    if (!check.failed) cache.put('chk_' + hash, JSON.stringify(check), 3600);
   }
 
+  // Only ask the submitter about issues they can act on. Internal notes (check didn't run, a file
+  // type the model can't read) go to the treasurer in the sheet and the email instead.
+  const userIssues = check.issues.filter(i => !i.internal);
   const explanation = String(body.explanation || '').trim();
-  if (check.issues.length && !body.confirm) return { ok: true, saved: false, check };
-  if (check.issues.length && !explanation) return { ok: false, message: 'Please add a short explanation before submitting anyway.' };
+  if (userIssues.length && !body.confirm) return { ok: true, saved: false, check: { ...check, issues: userIssues } };
+  if (userIssues.length && !explanation) return { ok: false, message: 'Please add a short explanation before submitting anyway.' };
 
   const id = saveClaim(user, claim, blobs, check, explanation);
   return { ok: true, saved: true, id, check };
@@ -230,9 +248,22 @@ function formatIssues(check) {
 function notify(id, user, claim, check) {
   const to = PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL');
   if (!to) return;
-  MailApp.sendEmail(to, `Reimbursement ${id}: ${user.name}, $${claim.amount.toFixed(2)} (${check.verdict})`,
+  const unchecked = check.verdict === 'Not checked';
+  const warning = !unchecked ? '' :
+    '⚠️ THE RECEIPT CHECK DID NOT RUN ON THIS CLAIM. Review the receipts by hand before approving.\n' +
+    (check.failed ? `It failed with an error. If this keeps happening, the OpenAI key may have expired or run out of credit.\nError: ${check.failReason}\n` : 'No OpenAI key is set.\n') +
+    '\n';
+  MailApp.sendEmail(to, `${unchecked ? '⚠️ NOT CHECKED · ' : ''}Reimbursement ${id}: ${user.name}, $${claim.amount.toFixed(2)} (${check.verdict})`,
+    warning +
     `${user.name} submitted $${claim.amount.toFixed(2)} for ${claim.purpose} (${claim.category}).\n\n` +
     `Check: ${check.verdict}\n${formatIssues(check)}\n\nReview it in the ${CLAIMS} tab:\n${SpreadsheetApp.getActive().getUrl()}`);
+}
+
+/** A check result for when the model couldn't be reached; the claim still saves. */
+function failedCheck(issues, reason) {
+  issues.push({ severity: 'check', type: 'check_failed', internal: true,
+    detail: 'The automatic receipt check didn’t run. Please review these receipts by hand.' });
+  return { verdict: 'Not checked', issues, receiptsTotal: '', summary: '', failed: true, failReason: reason.slice(0, 500) };
 }
 
 // ---------- Receipt check ----------
@@ -257,7 +288,7 @@ function checkClaim(user, claim, blobs) {
     } else if (SHEET_TYPES.includes(type) || /\.(csv|xlsx?|ods)$/i.test(name)) {
       parts.push({ type: 'input_text', text: `File: ${name} (spreadsheet contents)\n${spreadsheetText(b)}` });
     } else {
-      issues.push({ severity: 'check', type: 'unreadable', detail: `${name} couldn’t be checked automatically (${type || 'unknown type'}). Please review it by hand.` });
+      issues.push({ severity: 'check', type: 'unreadable', internal: true, detail: `${name} couldn’t be checked automatically (${type || 'unknown type'}). Please review it by hand.` });
     }
   });
 
@@ -266,8 +297,7 @@ function checkClaim(user, claim, blobs) {
     result = callOpenAI(key, claim, parts);
   } catch (err) {
     console.error(err);
-    issues.push({ severity: 'check', type: 'check_failed', detail: 'The automatic receipt check didn’t run. Please review these receipts by hand.' });
-    return { verdict: 'Check', issues, receiptsTotal: '', summary: '' };
+    return failedCheck(issues, String(err && err.message || err));
   }
 
   issues.push(...result.issues);
@@ -281,7 +311,7 @@ function duplicateIssues(user, claim) {
   const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 17).getValues() : [];
   const dup = rows.find(r => String(r[3]).toLowerCase() === user.email && Number(r[8]) === claim.amount &&
     String(r[5]).toLowerCase() === claim.payee.toLowerCase() && r[16] !== 'Rejected');
-  return dup ? [{ severity: 'check', type: 'duplicate', detail: `This looks like claim ${dup[1]}, already submitted for the same store and amount.` }] : [];
+  return dup ? [{ severity: 'check', type: 'duplicate', field: 'amount', detail: `This looks like claim ${dup[1]}, already submitted for the same store and amount.` }] : [];
 }
 
 /** Converts a spreadsheet upload to CSV-ish text the model can read. */
@@ -321,7 +351,10 @@ function callOpenAI(key, claim, parts) {
     '- unreadable: a receipt that is too faded, cropped or blurry to read the total.',
     '- payee: the store on the receipts doesn’t match the store entered.',
     '- policy: anything in the category note above that the claim breaks (for example a cap).',
-    'Use severity "problem" for a clear error the treasurer must fix, "check" for something worth a look. Write each detail as one plain sentence addressed to the submitter, with amounts.',
+    'Use severity "problem" for a clear error the treasurer must fix, "check" for something worth a look.',
+    'Set field to the one form field the submitter should look at: receipts (the files themselves), date, payee, category, purpose, amount or currency.',
+    'Write each detail as one short sentence (under 20 words) shown right under that field. Speak to the submitter as "you", with no greeting or name. Include amounts where they help, e.g. "The receipt total is $84.20 but you entered $111.00."',
+    'Report each problem once, on the field that best fixes it.',
     'If everything matches, return an empty issues list.',
   ].join('\n');
 
@@ -336,8 +369,9 @@ function callOpenAI(key, claim, parts) {
       receipts_total: { type: ['number', 'null'] },
       receipts_currency: { type: 'string' },
       issues: { type: 'array', items: { type: 'object', additionalProperties: false,
-        required: ['severity', 'type', 'detail'],
+        required: ['severity', 'type', 'field', 'detail'],
         properties: { severity: { type: 'string', enum: ['problem', 'check'] },
+          field: { type: 'string', enum: ['receipts', 'date', 'payee', 'category', 'purpose', 'amount', 'currency'] },
           type: { type: 'string', enum: ['amount_mismatch', 'currency', 'personal_items', 'date', 'not_a_receipt', 'unreadable', 'payee', 'policy', 'other'] },
           detail: { type: 'string' } } } },
       summary: { type: 'string' },
