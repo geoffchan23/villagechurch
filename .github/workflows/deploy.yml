@@ -29,6 +29,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # sermons.json isn't in git; the build pulls it fresh from Logos. Keep the last good copy
+      # between runs so the sync can fall back to it if Logos is down. Saved after each successful build.
+      - uses: actions/cache@v4
+        with:
+          path: src/data/sermons.json
+          key: sermons-${{ github.run_id }}
+          restore-keys: sermons-
       # Preview lives under a sub-path. When going live on villagechurch.ca, set the repo
       # variables SITE_URL=https://villagechurch.ca and BASE_PATH=/ (and CUSTOM_DOMAIN).
       - run: npm run build
