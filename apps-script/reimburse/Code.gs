@@ -105,6 +105,7 @@ function doPost(e) {
     const user = userForToken(body.token);
     if (!user) return json({ ok: false, error: 'session', message: 'Please log in again.' });
     if (body.action === 'me') return json({ ok: true, name: user.name, email: user.email, categories: categoryList() });
+    if (body.action === 'extract') return json(extract(body));
     if (body.action === 'submit') return json(submit(user, body));
     return json({ ok: false, message: 'Unknown action.' });
   } catch (err) {
@@ -285,21 +286,8 @@ function checkClaim(user, claim, blobs) {
       error: issues.length ? '' : 'Automatic check is off (no API key set).' };
   }
 
-  const parts = [];
-  blobs.forEach(b => {
-    const type = b.getContentType();
-    const name = b.getName();
-    if (MODEL_IMAGE_TYPES.includes(type)) {
-      parts.push({ type: 'input_text', text: `File: ${name}` });
-      parts.push({ type: 'input_image', image_url: `data:${type};base64,${Utilities.base64Encode(b.getBytes())}`, detail: 'high' });
-    } else if (type === 'application/pdf') {
-      parts.push({ type: 'input_file', filename: name, file_data: `data:application/pdf;base64,${Utilities.base64Encode(b.getBytes())}` });
-    } else if (SHEET_TYPES.includes(type) || /\.(csv|xlsx?|ods)$/i.test(name)) {
-      parts.push({ type: 'input_text', text: `File: ${name} (spreadsheet contents)\n${spreadsheetText(b)}` });
-    } else {
-      issues.push({ severity: 'check', type: 'unreadable', internal: true, detail: `${name} couldn’t be checked automatically (${type || 'unknown type'}). Please review it by hand.` });
-    }
-  });
+  const parts = receiptParts(blobs, name => issues.push({ severity: 'check', type: 'unreadable', internal: true,
+    detail: `${name} couldn’t be checked automatically. Please review it by hand.` }));
 
   let result;
   try {
@@ -313,6 +301,110 @@ function checkClaim(user, claim, blobs) {
   const verdict = issues.some(i => i.severity === 'problem') ? 'Problem' : issues.length ? 'Check' : 'OK';
   const total = result.receipts_total == null ? '' : `${result.receipts_total.toFixed(2)} ${result.receipts_currency || ''}`.trim();
   return { verdict, issues, receiptsTotal: total, summary: result.summary, receipts: result.receipts };
+}
+
+/** Turns uploaded files into model input; calls skip(name) for files the model can't read. */
+function receiptParts(blobs, skip) {
+  const parts = [];
+  blobs.forEach(b => {
+    const type = b.getContentType();
+    const name = b.getName();
+    if (MODEL_IMAGE_TYPES.includes(type)) {
+      parts.push({ type: 'input_text', text: `File: ${name}` });
+      parts.push({ type: 'input_image', image_url: `data:${type};base64,${Utilities.base64Encode(b.getBytes())}`, detail: 'high' });
+    } else if (type === 'application/pdf') {
+      parts.push({ type: 'input_file', filename: name, file_data: `data:application/pdf;base64,${Utilities.base64Encode(b.getBytes())}` });
+    } else if (SHEET_TYPES.includes(type) || /\.(csv|xlsx?|ods)$/i.test(name)) {
+      parts.push({ type: 'input_text', text: `File: ${name} (spreadsheet contents)\n${spreadsheetText(b)}` });
+    } else {
+      skip(name);
+    }
+  });
+  return parts;
+}
+
+// ---------- Read receipts to pre-fill the form ----------
+
+const FORM_FIELDS = ['receipts', 'date', 'payee', 'category', 'purpose', 'amount', 'currency'];
+
+/**
+ * Reads the uploaded receipts and suggests values for the claim form. Never throws: if the model
+ * is off or fails, the form simply opens empty for the submitter to fill in.
+ */
+function extract(body) {
+  const files = (body.files || []).filter(f => f && f.data);
+  if (!files.length) return { ok: false, message: 'Please add a receipt first.' };
+  const size = files.reduce((n, f) => n + f.data.length * 0.75, 0);
+  if (size > MAX_BYTES) return { ok: false, message: 'Those files are too large together (30 MB max). Try fewer pages or smaller photos.' };
+
+  const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
+  if (!key) return { ok: true, fields: null, reason: 'off' };
+
+  const cache = CacheService.getScriptCache();
+  const hash = 'ext_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify(files.map(f => f.data))));
+  const cached = cache.get(hash);
+  if (cached) return { ok: true, fields: JSON.parse(cached) };
+
+  try {
+    const blobs = files.map(f => Utilities.newBlob(Utilities.base64Decode(f.data), f.type || 'application/octet-stream', f.name || 'receipt'));
+    const skipped = [];
+    const parts = receiptParts(blobs, name => skipped.push(name));
+    if (!parts.length) return { ok: true, fields: null, reason: 'unreadable' };
+    const fields = callExtract(key, parts);
+    skipped.forEach(name => fields.uncertain.push({ field: 'receipts', detail: `We couldn’t read ${name}. Fill in its details by hand.` }));
+    cache.put(hash, JSON.stringify(fields), 3600);
+    return { ok: true, fields };
+  } catch (err) {
+    console.error(err && err.stack || err);
+    return { ok: true, fields: null, reason: 'failed' };
+  }
+}
+
+function callExtract(key, parts) {
+  const categories = categoryList();
+  const prompt = [
+    'You help volunteers at Village Church Newcastle (Ontario, Canada) claim church expenses. Read the attached receipts and fill in the claim form for them.',
+    'Today is ' + Utilities.formatDate(new Date(), 'America/Toronto', 'yyyy-MM-dd') + '.',
+    '',
+    'Fields:',
+    '- date: purchase date as YYYY-MM-DD. Card slips often print YY/MM/DD. If receipts have different dates, use the latest.',
+    '- payee: the store or business name as people say it (e.g. "No Frills", not the franchise owner). Join different stores with " / ".',
+    '- total: the grand total paid across all receipts, in the receipt currency.',
+    '- currency: CAD, USD or Other.',
+    '- category: exactly one of the names below, or null if none fits well.',
+    '- purpose: a short description of what was bought, under 8 words (e.g. "Soup ingredients and brioche buns").',
+    '',
+    'Categories:',
+    ...categories.map(c => `- ${c.name}${c.description ? ': ' + c.description : ''}`),
+    '',
+    'uncertain: list each field the submitter should look at, with one short sentence (under 20 words) said to them as "you". Include:',
+    '- purpose, always: ask them to add which event or ministry it was for.',
+    '- any field you could not read or had to guess, or a category you are unsure of.',
+    '- amount, if the receipt is not in CAD: they must enter what their card was charged in Canadian dollars.',
+    '- amount, if the total is over a cap in the chosen category note, or some items look personal (name them and their prices).',
+    '- receipts, if a file is not a receipt or proof of payment, or is too blurry to read.',
+    '- date, if it is in the future or more than 90 days ago.',
+  ].join('\n');
+
+  const schema = {
+    type: 'object', additionalProperties: false,
+    required: ['date', 'payee', 'total', 'currency', 'category', 'purpose', 'uncertain'],
+    properties: {
+      date: { type: ['string', 'null'] },
+      payee: { type: ['string', 'null'] },
+      total: { type: ['number', 'null'] },
+      currency: { type: 'string', enum: ['CAD', 'USD', 'Other'] },
+      category: { type: ['string', 'null'] },
+      purpose: { type: ['string', 'null'] },
+      uncertain: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['field', 'detail'],
+        properties: { field: { type: 'string', enum: FORM_FIELDS }, detail: { type: 'string' } } } },
+    },
+  };
+  const out = openAIJson(key, [{ type: 'input_text', text: prompt }, ...parts], 'receipt_fields', schema);
+  if (out.category && !categories.some(c => c.name === out.category)) out.category = null;
+  if (out.date && !/^\d{4}-\d{2}-\d{2}$/.test(out.date)) out.date = null;
+  return out;
 }
 
 function duplicateIssues(user, claim) {
@@ -387,11 +479,16 @@ function callOpenAI(key, claim, parts) {
     },
   };
 
+  return openAIJson(key, [{ type: 'input_text', text: prompt }, ...parts], 'receipt_check', schema);
+}
+
+/** Calls the OpenAI Responses API with structured output and returns the parsed JSON. */
+function openAIJson(key, content, name, schema) {
   const model = PropertiesService.getScriptProperties().getProperty('OPENAI_MODEL') || 'gpt-5-mini';
   const payload = {
     model,
-    input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }, ...parts] }],
-    text: { format: { type: 'json_schema', name: 'receipt_check', strict: true, schema } },
+    input: [{ role: 'user', content }],
+    text: { format: { type: 'json_schema', name, strict: true, schema } },
   };
   if (/^(gpt-5|o\d)/.test(model)) payload.reasoning = { effort: 'low' };
 

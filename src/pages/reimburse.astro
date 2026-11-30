@@ -9,7 +9,7 @@ import { reimburse } from '../data/site';
     <div class="narrow">
       <span class="eyebrow">Reimbursements</span>
       <h1>Get paid back for church purchases</h1>
-      <p class="lede">Log in, add your receipts and tell us what they were for. We’ll check them and add them to the next cheque run.</p>
+      <p class="lede">Snap a photo of your receipt. We’ll read it, fill in the details for you, and add it to the next cheque run.</p>
     </div>
   </section>
 
@@ -32,66 +32,77 @@ import { reimburse } from '../data/site';
           <button type="button" class="rb-link" data-logout>Log out</button>
         </div>
 
-        <fieldset>
-          <legend>1. Receipts</legend>
-          <p class="rb-small">Photos, PDFs or a spreadsheet. Add every receipt for this claim. Mark or cross out anything personal on the receipt.</p>
-          <label class="rb-drop">
-            <input type="file" multiple accept="image/*,.heic,.heif,application/pdf,.csv,.xlsx,.xls,.ods" />
-            <span><strong>Choose files</strong> or drop them here</span>
-          </label>
+        <section class="rb-capture" aria-labelledby="rb-capture-title">
+          <h2 class="rb-step" id="rb-capture-title">Add your receipt</h2>
+          <div class="rb-pick">
+            <label class="rb-pick-btn rb-pick-btn--primary">
+              <input type="file" accept="image/*" capture="environment" data-camera />
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
+              <span>Take a photo</span>
+            </label>
+            <label class="rb-pick-btn">
+              <input type="file" multiple accept="image/*,.heic,.heif,application/pdf,.csv,.xlsx,.xls,.ods" data-upload />
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 20h14" /></svg>
+              <span>Upload files</span>
+            </label>
+          </div>
+          <p class="rb-small">Photos, PDFs or a spreadsheet. Add every receipt for this claim, and cross out anything personal. <span class="rb-drophint">You can also drop files here.</span></p>
           <ul class="rb-files"></ul>
           <span class="rb-err" data-err="receipts" hidden></span>
-        </fieldset>
+        </section>
 
-        <fieldset>
-          <legend>2. Details</legend>
-          <div class="rb-row">
-            <label>Purchase date <input name="date" type="date" required />
-              <span class="rb-err" data-err="date" hidden></span></label>
-            <label>Store / payee <input name="payee" required placeholder="e.g. No Frills" />
-              <span class="rb-err" data-err="payee" hidden></span></label>
-          </div>
-          <label>Category <select name="category" required><option value="">Choose…</option></select>
-            <span class="rb-err" data-err="category" hidden></span></label>
-          <p class="rb-small" data-cat-help></p>
-          <label>What was it for? <input name="purpose" required placeholder="e.g. Alpha dinner, Oct 15" />
-            <span class="rb-err" data-err="purpose" hidden></span></label>
-          <div class="rb-row">
-            <label>Amount to pay you back (CAD)
-              <input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="0.00" />
-              <span class="rb-err" data-err="amount" hidden></span>
+        <div class="rb-after" hidden>
+          <fieldset class="rb-details">
+            <legend class="rb-step">Check the details</legend>
+            <p class="rb-note" data-note></p>
+            <div class="rb-row">
+              <label>Purchase date <input name="date" type="date" required />
+                <span class="rb-err" data-err="date" hidden></span></label>
+              <label>Store / payee <input name="payee" required placeholder="e.g. No Frills" />
+                <span class="rb-err" data-err="payee" hidden></span></label>
+            </div>
+            <label>Category <select name="category" required><option value="">Choose…</option></select>
+              <span class="rb-err" data-err="category" hidden></span></label>
+            <p class="rb-small" data-cat-help></p>
+            <label>What was it for? <input name="purpose" required placeholder="e.g. Soup for the Dec 1 church lunch" />
+              <span class="rb-err" data-err="purpose" hidden></span></label>
+            <div class="rb-row">
+              <label>Amount to pay you back (CAD)
+                <input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required placeholder="0.00" />
+                <span class="rb-err" data-err="amount" hidden></span>
+              </label>
+              <label>Receipts are in
+                <select name="currency">
+                  <option value="CAD">Canadian dollars</option>
+                  <option value="USD">US dollars</option>
+                  <option value="Other">Another currency</option>
+                </select>
+                <span class="rb-err" data-err="currency" hidden></span>
+              </label>
+            </div>
+            <p class="rb-small" data-fx hidden>For US or other receipts, enter what your card was charged in Canadian dollars (check your statement).</p>
+            <label>Notes <span class="rb-opt">(optional)</span>
+              <textarea name="notes" rows="2" placeholder="Anything we should know, e.g. which items were personal"></textarea>
             </label>
-            <label>Receipts are in
-              <select name="currency">
-                <option value="CAD">Canadian dollars</option>
-                <option value="USD">US dollars</option>
-                <option value="Other">Another currency</option>
-              </select>
-              <span class="rb-err" data-err="currency" hidden></span>
-            </label>
-          </div>
-          <p class="rb-small" data-fx hidden>For US or other receipts, enter what your card was charged in Canadian dollars (check your statement).</p>
-          <label>Notes <span class="rb-opt">(optional)</span>
-            <textarea name="notes" rows="3" placeholder="Anything we should know, e.g. which items were personal"></textarea>
-          </label>
-        </fieldset>
+          </fieldset>
 
-        <div class="rb-check" hidden>
-          <p><strong>Fix the fields marked in red</strong> and press Check and submit again.</p>
-          <details>
-            <summary>They’re right as they are</summary>
-            <label>Tell us why <textarea name="explanation" rows="2" placeholder="e.g. The receipt is in USD; I entered the CAD amount from my card statement."></textarea></label>
-            <button class="btn btn--ghost" type="button" data-anyway>Submit with this explanation</button>
-          </details>
+          <div class="rb-check" hidden>
+            <p><strong>Fix the fields marked in red</strong> and press Submit again.</p>
+            <details>
+              <summary>They’re right as they are</summary>
+              <label>Tell us why <textarea name="explanation" rows="2" placeholder="e.g. The receipt is in USD; I entered the CAD amount from my card statement."></textarea></label>
+              <button class="btn btn--ghost" type="button" data-anyway>Submit with this explanation</button>
+            </details>
+          </div>
+
+          <p class="rb-msg" role="alert"></p>
+          <button class="btn rb-submit" type="submit" data-submit>Submit claim</button>
         </div>
-
-        <p class="rb-msg" role="alert"></p>
-        <button class="btn" type="submit" data-submit>Check and submit</button>
 
         <div class="rb-busy" role="status" aria-live="polite" hidden>
           <div class="rb-busy-inner">
             <div class="rb-spinner" aria-hidden="true"></div>
-            <p class="rb-busy-title">Checking your receipts…</p>
+            <p class="rb-busy-title" data-busy-title></p>
             <p class="rb-small" data-busy-step></p>
             <p class="rb-small">This usually takes 10 to 40 seconds. Please keep this page open.</p>
           </div>
@@ -109,6 +120,13 @@ import { reimburse } from '../data/site';
 
 <script>
   const MAX_EDGE = 2000;
+  const FIELDS = ['date', 'payee', 'category', 'purpose', 'amount', 'currency'] as const;
+
+  type Issue = { severity?: string; type?: string; field?: string; detail: string };
+  type Extracted = {
+    date: string | null; payee: string | null; total: number | null; currency: string;
+    category: string | null; purpose: string | null; uncertain: { field: string; detail: string }[];
+  };
 
   function init() {
     const root = document.getElementById('rb');
@@ -120,12 +138,17 @@ import { reimburse } from '../data/site';
     const loginForm = root.querySelector<HTMLFormElement>('#rb-login')!;
     const form = root.querySelector<HTMLFormElement>('#rb-form')!;
     const done = root.querySelector<HTMLElement>('#rb-done')!;
-    const fileInput = form.querySelector<HTMLInputElement>('input[type=file]')!;
+    const capture = form.querySelector<HTMLElement>('.rb-capture')!;
+    const after = form.querySelector<HTMLElement>('.rb-after')!;
+    const note = form.querySelector<HTMLElement>('[data-note]')!;
     const fileList = form.querySelector('.rb-files')!;
     const checkBox = form.querySelector<HTMLElement>('.rb-check')!;
-    const submitBtn = form.querySelector<HTMLButtonElement>('[data-submit]')!;
+    const dateInput = form.querySelector<HTMLInputElement>('input[name=date]')!;
     let files: { name: string; type: string; data: string; size: number }[] = [];
     let categories: { name: string; description: string }[] = [];
+    // Fields the submitter has typed in; a later receipt read never overwrites these.
+    const edited = new Set<string>();
+    let readSeq = 0;
 
     const store = {
       get: () => { try { return sessionStorage.getItem('rb-token'); } catch { return null; } },
@@ -186,23 +209,19 @@ import { reimburse } from '../data/site';
 
     form.querySelector('[data-logout]')!.addEventListener('click', logout);
 
-    form.querySelector('select[name=category]')!.addEventListener('change', (e) => {
-      const c = categories.find((x) => x.name === (e.target as HTMLSelectElement).value);
-      form.querySelector('[data-cat-help]')!.textContent = c?.description ?? '';
-    });
+    function syncHelp() {
+      const cat = form.querySelector<HTMLSelectElement>('select[name=category]')!.value;
+      form.querySelector('[data-cat-help]')!.textContent = categories.find((x) => x.name === cat)?.description ?? '';
+      form.querySelector<HTMLElement>('[data-fx]')!.hidden = form.querySelector<HTMLSelectElement>('select[name=currency]')!.value === 'CAD';
+    }
 
-    form.querySelector('select[name=currency]')!.addEventListener('change', (e) => {
-      form.querySelector<HTMLElement>('[data-fx]')!.hidden = (e.target as HTMLSelectElement).value === 'CAD';
-    });
-
-    // ----- Field errors -----
+    // ----- Field marks -----
 
     // Where each kind of issue shows if the check doesn't name a field.
     const FIELD_FOR_TYPE: Record<string, string> = {
-      amount_mismatch: 'amount', currency: 'currency', personal_items: 'receipts', date: 'date', duplicate: 'amount',
+      amount_mismatch: 'amount', currency: 'currency', personal_items: 'amount', date: 'date', duplicate: 'amount',
       not_a_receipt: 'receipts', unreadable: 'receipts', payee: 'payee', policy: 'amount', other: 'receipts',
     };
-    const dateInput = form.querySelector<HTMLInputElement>('input[name=date]')!;
 
     function today() {
       const d = new Date();
@@ -211,10 +230,11 @@ import { reimburse } from '../data/site';
     dateInput.max = today();
 
     function fieldBox(field: string) {
-      return field === 'receipts' ? form.querySelector<HTMLElement>('.rb-drop')! : form.querySelector(`[name=${field}]`)!.closest('label')!;
+      return field === 'receipts' ? capture : form.querySelector(`[name=${field}]`)!.closest('label')!;
     }
 
-    function setError(field: string, text: string, severity = 'problem') {
+    /** severity "problem" marks the field red, "check" amber. */
+    function mark(field: string, text: string, severity = 'problem') {
       const slot = form.querySelector<HTMLElement>(`[data-err=${field}]`);
       if (!slot) return;
       const line = document.createElement('span');
@@ -222,92 +242,102 @@ import { reimburse } from '../data/site';
       line.textContent = text;
       slot.append(line);
       slot.hidden = false;
-      fieldBox(field).classList.add('has-error');
+      const box = fieldBox(field);
+      if (severity === 'problem') { box.classList.add('has-error'); box.classList.remove('has-warning'); }
+      else if (!box.classList.contains('has-error')) box.classList.add('has-warning');
     }
 
-    function clearError(field: string) {
+    function unmark(field: string) {
       const slot = form.querySelector<HTMLElement>(`[data-err=${field}]`);
       if (!slot || slot.hidden) return;
       slot.replaceChildren();
       slot.hidden = true;
-      fieldBox(field).classList.remove('has-error');
-      if (!form.querySelector('.rb-err:not([hidden])')) checkBox.hidden = true;
+      fieldBox(field).classList.remove('has-error', 'has-warning');
+      if (!form.querySelector('.has-error')) checkBox.hidden = true;
     }
 
-    function clearErrors() {
-      form.querySelectorAll<HTMLElement>('[data-err]').forEach((s) => clearError(s.dataset.err!));
+    function unmarkAll() {
+      form.querySelectorAll<HTMLElement>('[data-err]').forEach((s) => unmark(s.dataset.err!));
       checkBox.hidden = true;
     }
 
-    function focusFirstError() {
-      const first = form.querySelector<HTMLElement>('.has-error');
+    function focusFirstMark() {
+      const first = form.querySelector<HTMLElement>('.has-error') ?? form.querySelector<HTMLElement>('.has-warning');
       first?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      first?.querySelector<HTMLElement>('input, select, textarea')?.focus({ preventScroll: true });
+      first?.querySelector<HTMLElement>('input:not([type=file]), select, textarea')?.focus({ preventScroll: true });
     }
 
-    // Editing a field clears its error; the next submit checks again.
-    form.addEventListener('input', (e) => {
-      const name = (e.target as HTMLElement).getAttribute('name');
-      if (name && name !== 'explanation') clearError(name);
-    });
-    form.addEventListener('change', (e) => {
-      const name = (e.target as HTMLElement).getAttribute('name');
-      if (name && name !== 'explanation') clearError(name);
-    });
+    // Editing a field clears its mark and stops later receipt reads from overwriting it.
+    for (const type of ['input', 'change']) {
+      form.addEventListener(type, (e) => {
+        const name = (e.target as HTMLElement).getAttribute('name');
+        if (!name || name === 'explanation') return;
+        edited.add(name);
+        unmark(name);
+        if (name === 'category' || name === 'currency') syncHelp();
+      });
+    }
     dateInput.addEventListener('change', () => {
-      if (dateInput.value > today()) setError('date', 'The purchase date can’t be in the future.');
+      if (dateInput.value > today()) mark('date', 'The purchase date can’t be in the future.');
     });
 
     // ----- Busy state -----
 
     const busyBox = form.querySelector<HTMLElement>('.rb-busy')!;
-    const STEPS = ['Uploading your receipts', 'Reading the totals', 'Matching them to your claim', 'Almost done'];
     let stepTimer = 0;
 
-    function busy(on: boolean) {
+    function busy(on: boolean, title = '', steps: string[] = []) {
       for (const el of Array.from(form.children) as HTMLElement[]) if (el !== busyBox) el.inert = on;
       form.setAttribute('aria-busy', String(on));
       form.classList.toggle('is-busy', on);
       busyBox.hidden = !on;
       clearInterval(stepTimer);
       if (!on) return;
-      let i = 0;
+      busyBox.querySelector('[data-busy-title]')!.textContent = title;
       const step = busyBox.querySelector('[data-busy-step]')!;
-      step.textContent = STEPS[0] + '…';
-      stepTimer = window.setInterval(() => { i = Math.min(i + 1, STEPS.length - 1); step.textContent = STEPS[i] + '…'; }, 6000);
+      let i = 0;
+      step.textContent = steps[0] + '…';
+      stepTimer = window.setInterval(() => { i = Math.min(i + 1, steps.length - 1); step.textContent = steps[i] + '…'; }, 5000);
     }
 
     // ----- Files -----
 
-    const drop = form.querySelector<HTMLElement>('.rb-drop')!;
-    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('is-over'); });
-    drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
-    drop.addEventListener('drop', (e) => {
+    capture.addEventListener('dragover', (e) => { e.preventDefault(); capture.classList.add('is-over'); });
+    capture.addEventListener('dragleave', () => capture.classList.remove('is-over'));
+    capture.addEventListener('drop', (e) => {
       e.preventDefault();
-      drop.classList.remove('is-over');
+      capture.classList.remove('is-over');
       addFiles(e.dataTransfer?.files);
     });
-    fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
+    form.querySelectorAll<HTMLInputElement>('input[type=file]').forEach((input) =>
+      input.addEventListener('change', () => { addFiles(input.files); input.value = ''; }));
 
     async function addFiles(list: FileList | null | undefined) {
-      if (!list) return;
-      clearError('receipts');
-      for (const f of Array.from(list)) {
-        files.push(await prepare(f));
-        renderFiles();
-      }
+      if (!list || !list.length) return;
+      unmark('receipts');
+      for (const f of Array.from(list)) files.push(await prepare(f));
+      renderFiles();
+      readReceipts();
     }
 
     function renderFiles() {
+      capture.classList.toggle('has-files', files.length > 0);
       fileList.replaceChildren(...files.map((f, i) => {
         const li = document.createElement('li');
-        li.textContent = `${f.name} · ${(f.size / 1024 / 1024).toFixed(1)} MB `;
+        if (f.type.startsWith('image/jpeg')) {
+          const img = document.createElement('img');
+          img.src = `data:${f.type};base64,${f.data}`;
+          img.alt = '';
+          li.append(img);
+        }
+        const label = document.createElement('span');
+        label.textContent = f.name;
         const rm = document.createElement('button');
         rm.type = 'button';
         rm.className = 'rb-link';
         rm.textContent = 'Remove';
-        rm.onclick = () => { files.splice(i, 1); clearError('receipts'); renderFiles(); };
-        li.append(rm);
+        rm.onclick = () => { files.splice(i, 1); unmark('receipts'); renderFiles(); if (files.length) readReceipts(); };
+        li.append(label, rm);
         return li;
       }));
     }
@@ -341,15 +371,67 @@ import { reimburse } from '../data/site';
       return ({ csv: 'text/csv', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel', ods: 'application/vnd.oasis.opendocument.spreadsheet', heic: 'image/heic', heif: 'image/heif', pdf: 'application/pdf' } as Record<string, string>)[ext ?? ''] ?? 'application/octet-stream';
     }
 
+    // ----- Read receipts and fill in the form -----
+
+    async function readReceipts() {
+      const seq = ++readSeq;
+      busy(true, files.length > 1 ? 'Reading your receipts…' : 'Reading your receipt…',
+        ['Uploading', 'Finding the store, date and total', 'Filling in the form']);
+      let fields: Extracted | null = null;
+      try {
+        const data = await call({ action: 'extract', files: files.map(({ name, type, data }) => ({ name, type, data })) });
+        if (!data.ok) { msg(form, data.message); }
+        fields = data.fields ?? null;
+      } catch { /* fall back to filling in by hand */ }
+      if (seq !== readSeq) return; // a newer read has started
+      busy(false);
+      fill(fields);
+    }
+
+    function setValue(name: string, value: string) {
+      if (edited.has(name)) return;
+      const el = form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name=${name}]`)!;
+      el.value = value;
+    }
+
+    function fill(x: Extracted | null) {
+      after.hidden = false;
+      for (const f of FIELDS) if (!edited.has(f)) unmark(f);
+      unmark('receipts');
+
+      if (!x) {
+        note.textContent = 'We couldn’t read your receipt automatically, so please fill in the details below.';
+        note.className = 'rb-note rb-note--manual';
+      } else {
+        note.textContent = 'We filled this in from your receipt. Please check anything marked in amber.';
+        note.className = 'rb-note';
+        if (x.date) setValue('date', x.date);
+        if (x.payee) setValue('payee', x.payee);
+        if (x.category) setValue('category', x.category);
+        if (x.purpose) setValue('purpose', x.purpose);
+        setValue('currency', ['CAD', 'USD', 'Other'].includes(x.currency) ? x.currency : 'CAD');
+        if (x.currency === 'CAD' && x.total != null) setValue('amount', x.total.toFixed(2));
+        for (const u of x.uncertain) if (u.field === 'receipts' || !edited.has(u.field)) mark(u.field, u.detail, 'check');
+      }
+
+      // Anything still empty needs the submitter.
+      for (const f of FIELDS) {
+        const el = form.querySelector<HTMLInputElement>(`[name=${f}]`)!;
+        const slot = form.querySelector<HTMLElement>(`[data-err=${f}]`)!;
+        if (!el.value && slot.hidden) mark(f, x ? 'We couldn’t find this on the receipt. Please fill it in.' : 'Please fill this in.', 'check');
+      }
+      syncHelp();
+      focusFirstMark();
+    }
+
     // ----- Submit -----
 
     async function send(confirm: boolean) {
       msg(form, '');
-      if (!confirm) clearErrors();
-      if (!files.length) { setError('receipts', 'Add at least one receipt.'); return focusFirstError(); }
-      if (dateInput.value && dateInput.value > today()) { setError('date', 'The purchase date can’t be in the future.'); return focusFirstError(); }
+      if (!files.length) { mark('receipts', 'Add at least one receipt.'); return focusFirstMark(); }
+      if (dateInput.value && dateInput.value > today()) { unmark('date'); mark('date', 'The purchase date can’t be in the future.'); return focusFirstMark(); }
       // novalidate on the form lets the checks above run first; required fields still get the browser's prompt here.
-      const firstInvalid = form.querySelector<HTMLInputElement>('fieldset :invalid');
+      const firstInvalid = form.querySelector<HTMLInputElement>('.rb-details :invalid');
       if (firstInvalid) return firstInvalid.reportValidity();
       const fd = new FormData(form);
       const claim = Object.fromEntries(['date', 'payee', 'category', 'purpose', 'amount', 'currency', 'notes'].map((k) => [k, fd.get(k)]));
@@ -358,19 +440,18 @@ import { reimburse } from '../data/site';
         form.querySelector<HTMLTextAreaElement>('[name=explanation]')!.focus();
         return msg(form, 'Please tell us why before submitting.');
       }
+      if (!confirm) unmarkAll();
 
-      busy(true);
+      busy(true, 'Checking your claim…', ['Uploading your receipts', 'Matching them to your claim', 'Saving']);
       try {
         const data = await call({ action: 'submit', claim, files: files.map(({ name, type, data }) => ({ name, type, data })), confirm, explanation });
         if (!data.ok) return msg(form, data.message);
         if (!data.saved) {
-          clearErrors();
-          for (const i of data.check.issues as { severity: string; type: string; field?: string; detail: string }[]) {
-            setError(i.field || FIELD_FOR_TYPE[i.type] || 'receipts', i.detail, i.severity);
-          }
+          unmarkAll();
+          for (const i of data.check.issues as Issue[]) mark(i.field || FIELD_FOR_TYPE[i.type ?? ''] || 'receipts', i.detail, i.severity);
           checkBox.hidden = false;
           checkBox.querySelector('details')!.open = false;
-          focusFirstError();
+          focusFirstMark();
           return;
         }
         done.querySelector('[data-id]')!.textContent = data.id;
@@ -389,12 +470,14 @@ import { reimburse } from '../data/site';
     done.querySelector('[data-again]')!.addEventListener('click', () => {
       form.reset();
       files = [];
+      edited.clear();
       renderFiles();
-      clearErrors();
+      unmarkAll();
+      after.hidden = true;
       dateInput.max = today();
-      form.querySelector<HTMLElement>('[data-fx]')!.hidden = true;
-      form.querySelector('[data-cat-help]')!.textContent = '';
+      syncHelp();
       show(form);
+      form.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
 
     // Resume a session from earlier in this tab.
@@ -411,8 +494,10 @@ import { reimburse } from '../data/site';
 <style>
   .card h2 { margin-top: 0; }
   form { display: grid; gap: 1rem; }
-  fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.9rem; }
-  legend { font: 600 1.15rem/1.3 var(--font-heading, inherit); color: var(--heading); margin-bottom: 0.4rem; padding: 0; }
+  .rb-after, .rb-capture { display: grid; gap: 1rem; }
+  fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.9rem; min-width: 0; }
+  .rb-step { font: 600 1.2rem/1.3 var(--font-heading, inherit); color: var(--heading); margin: 0; padding: 0; }
+  legend.rb-step { margin-bottom: 0.4rem; }
   label { display: grid; gap: 0.35rem; align-content: start; font-weight: 600; font-size: 0.95rem; }
   input, select, textarea {
     font: inherit; font-weight: 400; color: var(--text); background: var(--bg);
@@ -426,17 +511,36 @@ import { reimburse } from '../data/site';
   .rb-msg { color: var(--highlight); margin: 0; min-height: 1em; }
   .rb-msg:empty { display: none; }
   .rb-who { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; font-size: 0.95rem; }
-  /* :global because the Remove buttons and issue items are created in script, outside Astro's scoping. */
+  /* :global because the Remove buttons and marks are created in script, outside Astro's scoping. */
   :global(.rb-link) { background: none; border: 0; padding: 0; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; font-size: 0.9rem; }
-  .rb-drop {
-    position: relative; display: block; text-align: center; padding: 1.6rem 1rem; cursor: pointer;
-    border: 2px dashed var(--line); border-radius: var(--radius); font-weight: 400; background: var(--bg);
+
+  /* Capture: photo first, upload second. */
+  .rb-capture { border: 2px dashed var(--line); border-radius: var(--radius); padding: 1.1rem; background: var(--bg); }
+  .rb-capture.is-over { border-color: var(--accent-strong); }
+  .rb-pick { display: grid; gap: 0.7rem; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+  .rb-pick-btn {
+    position: relative; display: flex; align-items: center; justify-content: center; gap: 0.6rem; cursor: pointer;
+    padding: 1rem; border-radius: calc(var(--radius) / 1.5); font-size: 1.05rem; font-weight: 600;
+    border: 2px solid var(--accent-strong); color: var(--accent-strong); background: transparent;
   }
-  .rb-drop.is-over, .rb-drop:focus-within { border-color: var(--accent-strong); }
-  .rb-drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-  .rb-files { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.35rem; font-size: 0.92rem; overflow-wrap: anywhere; }
-  /* Field errors */
-  #rb-form { --rb-error: #c0262d; --rb-warn: #9a5b00; position: relative; }
+  .rb-pick-btn--primary { background: var(--accent-strong); color: var(--bg); }
+  .rb-pick-btn:focus-within { outline: 3px solid var(--accent-strong); outline-offset: 2px; }
+  .rb-pick-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+  .rb-pick-btn svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .rb-capture.has-files .rb-pick-btn { padding: 0.6rem; font-size: 0.95rem; }
+  .rb-drophint { display: none; }
+  @media (hover: hover) and (pointer: fine) { .rb-drophint { display: inline; } }
+  .rb-files { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; font-size: 0.92rem; }
+  .rb-files:empty { display: none; }
+  :global(.rb-files li) { display: flex; align-items: center; gap: 0.7rem; overflow-wrap: anywhere; }
+  :global(.rb-files li span) { flex: 1; }
+  :global(.rb-files img) { width: 3rem; height: 3rem; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); flex: none; }
+
+  .rb-note { margin: 0; padding: 0.6rem 0.8rem; border-radius: calc(var(--radius) / 2); background: var(--paper, rgb(0 0 0 / 0.04)); font-size: 0.92rem; }
+  :global(.rb-note--manual) { border-left: 4px solid #b26a00; }
+
+  /* Field marks: red for problems, amber for "please check". */
+  #rb-form { --rb-error: #c0262d; --rb-warn: #b26a00; position: relative; }
   .rb-err { display: grid; gap: 0.2rem; font-size: 0.9rem; font-weight: 500; }
   :global(.rb-err-line) { color: var(--rb-error); padding-left: 1.3rem; position: relative; }
   :global(.rb-err-line)::before { content: '!'; position: absolute; left: 0; top: 0.1em; width: 1rem; height: 1rem; border-radius: 50%;
@@ -444,14 +548,17 @@ import { reimburse } from '../data/site';
   :global(.rb-err--check) { color: var(--rb-warn); }
   :global(.rb-err--check)::before { background: var(--rb-warn); }
   :global(label.has-error) input, :global(label.has-error) select { border-color: var(--rb-error); box-shadow: 0 0 0 1px var(--rb-error); }
-  :global(.rb-drop.has-error) { border-color: var(--rb-error); }
+  :global(label.has-warning) input, :global(label.has-warning) select { border-color: var(--rb-warn); box-shadow: 0 0 0 1px var(--rb-warn); }
+  :global(.rb-capture.has-error) { border-color: var(--rb-error); }
+  :global(.rb-capture.has-warning) { border-color: var(--rb-warn); }
   .rb-check { border: 1px solid var(--rb-error); border-radius: calc(var(--radius) / 2); padding: 0.8rem 1rem; display: grid; gap: 0.6rem; }
   .rb-check p { margin: 0; }
   .rb-check details { display: grid; gap: 0.6rem; }
   .rb-check summary { cursor: pointer; color: var(--link); font-size: 0.92rem; }
   .rb-check details[open] > label { margin: 0.6rem 0; }
+  .rb-submit { width: 100%; }
 
-  /* Busy state: the whole form freezes under a loader while the receipts are checked. */
+  /* Busy state: the whole form freezes under a loader. */
   #rb-form.is-busy > :not(.rb-busy) { opacity: 0.35; filter: blur(1px); transition: opacity 0.2s; }
   .rb-busy { position: absolute; inset: 0; z-index: 2; cursor: progress; }
   .rb-busy-inner {
@@ -459,7 +566,7 @@ import { reimburse } from '../data/site';
     text-align: center; padding: 1.5rem; background: var(--bg); border-radius: var(--radius); box-shadow: 0 8px 30px rgb(0 0 0 / 0.15);
   }
   .rb-busy-inner p { margin: 0; }
-  .rb-busy-title { font: 600 1.25rem/1.3 var(--font-heading, inherit); color: var(--heading); margin: 0; }
+  .rb-busy-title { font: 600 1.25rem/1.3 var(--font-heading, inherit); color: var(--heading); }
   .rb-spinner { width: 3rem; height: 3rem; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--accent-strong); animation: rb-spin 0.8s linear infinite; }
   @keyframes rb-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .rb-spinner { animation-duration: 2.5s; } }
