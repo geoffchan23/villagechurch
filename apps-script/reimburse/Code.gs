@@ -9,7 +9,8 @@
  * Settings live in Project Settings → Script properties:
  *   OPENAI_API_KEY   required for the receipt check (submissions still work without it)
  *   OPENAI_MODEL     optional, defaults to gpt-5-mini
- *   NOTIFY_EMAIL     optional, comma-separated; gets an email for every new claim
+ *   NOTIFY_EMAIL     optional fallback, comma-separated; the "Notify emails" row in the Settings
+ *                    tab takes priority, so the treasurer can change who's emailed without the editor
  *   SUBMISSIONS_FOLDER_ID  written by setup()
  *
  * Who can log in is managed in the Submitters tab: Name, Email, Password, Active.
@@ -246,7 +247,7 @@ function formatIssues(check) {
 }
 
 function notify(id, user, claim, check) {
-  const to = PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL');
+  const to = setting('Notify emails') || PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL');
   if (!to) return;
   const unchecked = check.verdict === 'Not checked';
   const warning = !unchecked ? '' :
@@ -257,6 +258,14 @@ function notify(id, user, claim, check) {
     warning +
     `${user.name} submitted $${claim.amount.toFixed(2)} for ${claim.purpose} (${claim.category}).\n\n` +
     `Check: ${check.verdict}\n${formatIssues(check)}\n\nReview it in the ${CLAIMS} tab:\n${SpreadsheetApp.getActive().getUrl()}`);
+}
+
+/** Reads a value from the Settings tab (column A name, column B value). */
+function setting(name) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName('Settings');
+  if (!sheet) return '';
+  const row = sheet.getDataRange().getDisplayValues().find(r => String(r[0]).trim().toLowerCase() === name.toLowerCase());
+  return row ? String(row[1]).trim() : '';
 }
 
 /** A check result for when the model couldn't be reached; the claim still saves. */
