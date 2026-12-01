@@ -17,19 +17,21 @@ import { reimburse } from '../data/site';
     <div class="narrow" id="rb" data-endpoint={reimburse.endpoint} data-contact={reimburse.contact}>
       {!reimburse.endpoint && <p class="card">Reimbursements aren’t open online yet. Please email <a href={`mailto:${reimburse.contact}`}>{reimburse.contact}</a>.</p>}
 
-      <form class="card rb-login" id="rb-login" hidden>
-        <h2>Log in</h2>
-        <label>Email <input name="email" type="email" autocomplete="username" required /></label>
-        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+      <form class="card rb-login" id="rb-login" novalidate hidden>
+        <h2>Who’s claiming?</h2>
+        <label>Full name <input name="name" autocomplete="name" placeholder="First and last name" required />
+          <span class="rb-err" data-login-err="name" hidden></span></label>
+        <label>Email <input name="email" type="email" autocomplete="email" inputmode="email" required />
+          <span class="rb-err" data-login-err="email" hidden></span></label>
         <p class="rb-msg" role="alert"></p>
-        <button class="btn" type="submit">Log in</button>
-        <p class="rb-small">No account, or forgot your password? Email <a href={`mailto:${reimburse.contact}?subject=Reimbursement%20login`}>{reimburse.contact}</a>.</p>
+        <button class="btn" type="submit">Continue</button>
+        <p class="rb-small">We use your email to send your reimbursement and contact you about it. Questions? Email <a href={`mailto:${reimburse.contact}?subject=Reimbursement`}>{reimburse.contact}</a>.</p>
       </form>
 
       <form class="card rb-form" id="rb-form" novalidate hidden>
         <div class="rb-who">
-          <span>Logged in as <strong data-name></strong></span>
-          <button type="button" class="rb-link" data-logout>Log out</button>
+          <span>Claiming as <strong data-name></strong></span>
+          <button type="button" class="rb-link" data-logout>Not you?</button>
         </div>
 
         <section class="rb-capture" aria-labelledby="rb-capture-title">
@@ -192,17 +194,52 @@ import { reimburse } from '../data/site';
       show(loginForm);
     }
 
+    // Remember who they are on this device, so next time it's one tap.
+    const who = {
+      get: () => { try { return JSON.parse(localStorage.getItem('rb-who') || 'null'); } catch { return null; } },
+      set: (v: { name: string; email: string }) => { try { localStorage.setItem('rb-who', JSON.stringify(v)); } catch {} },
+    };
+    const saved = who.get();
+    if (saved) {
+      loginForm.querySelector<HTMLInputElement>('[name=name]')!.value = saved.name || '';
+      loginForm.querySelector<HTMLInputElement>('[name=email]')!.value = saved.email || '';
+    }
+
+    function loginErr(field: string, text: string) {
+      const slot = loginForm.querySelector<HTMLElement>(`[data-login-err=${field}]`)!;
+      const box = slot.closest('label')!;
+      slot.replaceChildren();
+      slot.hidden = !text;
+      box.classList.toggle('has-error', !!text);
+      if (!text) return;
+      const line = document.createElement('span');
+      line.className = 'rb-err-line rb-err--problem';
+      line.textContent = text;
+      slot.append(line);
+    }
+    function hasLastName(name: string) {
+      const words = name.trim().split(/\s+/);
+      return words.length >= 2 && words[words.length - 1].replace(/[^\p{L}]/gu, '').length >= 2;
+    }
+    loginForm.addEventListener('input', (e) => loginErr((e.target as HTMLInputElement).name, ''));
+
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const fd = new FormData(loginForm);
+      const name = String(new FormData(loginForm).get('name') || '').trim().replace(/\s+/g, ' ');
+      const email = String(new FormData(loginForm).get('email') || '').trim();
+      loginErr('name', hasLastName(name) ? '' : 'Please enter your first and last name.');
+      loginErr('email', /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? '' : 'Please enter a valid email address.');
+      const bad = loginForm.querySelector<HTMLElement>('.has-error input');
+      if (bad) return bad.focus();
       const btn = loginForm.querySelector('button')!;
       btn.disabled = true;
       msg(loginForm, '');
       try {
-        const data = await call({ action: 'login', email: fd.get('email'), password: fd.get('password') });
-        if (!data.ok) return msg(loginForm, data.message);
+        const data = await call({ action: 'login', email, name });
+        if (!data.ok) return data.field ? loginErr(data.field, data.message) : msg(loginForm, data.message);
         token = data.token;
         store.set(data.token);
+        who.set({ name, email });
         signedIn(data);
       } catch {
         msg(loginForm, 'Couldn’t reach the server. Check your connection and try again.');
@@ -223,7 +260,7 @@ import { reimburse } from '../data/site';
 
     // Where each kind of issue shows if the check doesn't name a field.
     const FIELD_FOR_TYPE: Record<string, string> = {
-      amount_mismatch: 'amount', currency: 'currency', personal_items: 'amount', date: 'date', duplicate: 'amount',
+      amount_mismatch: 'amount', currency: 'currency', personal_items: 'amount', date: 'date', duplicate: 'receipts',
       not_a_receipt: 'receipts', unreadable: 'receipts', payee: 'payee', policy: 'amount', other: 'receipts',
     };
 
@@ -382,14 +419,16 @@ import { reimburse } from '../data/site';
       busy(true, files.length > 1 ? 'Reading your receipts…' : 'Reading your receipt…',
         ['Uploading', 'Finding the store, date and total', 'Filling in the form']);
       let fields: Extracted | null = null;
+      let dupes: string[] = [];
       try {
         const data = await call({ action: 'extract', files: files.map(({ name, type, data }) => ({ name, type, data })) });
         if (!data.ok) { msg(form, data.message); }
         fields = data.fields ?? null;
+        dupes = data.duplicates ?? [];
       } catch { /* fall back to filling in by hand */ }
       if (seq !== readSeq) return; // a newer read has started
       busy(false);
-      fill(fields);
+      fill(fields, dupes);
     }
 
     function setValue(name: string, value: string) {
@@ -398,7 +437,7 @@ import { reimburse } from '../data/site';
       el.value = value;
     }
 
-    function fill(x: Extracted | null) {
+    function fill(x: Extracted | null, dupes: string[] = []) {
       after.hidden = false;
       for (const f of FIELDS) if (!edited.has(f)) unmark(f);
       unmark('receipts');
@@ -417,6 +456,7 @@ import { reimburse } from '../data/site';
         if (x.currency === 'CAD' && x.total != null) setValue('amount', x.total.toFixed(2));
         for (const u of x.uncertain) if (u.field === 'receipts' || !edited.has(u.field)) mark(u.field, u.detail, 'check');
       }
+      for (const d of dupes) mark('receipts', d, 'check');
 
       // Anything still empty needs the submitter.
       for (const f of FIELDS) {
@@ -551,7 +591,8 @@ import { reimburse } from '../data/site';
   :global(.rb-note--manual) { border-left: 4px solid #b26a00; }
 
   /* Field marks: red for problems, amber for "please check". */
-  #rb-form { --rb-error: #c0262d; --rb-warn: #b26a00; position: relative; }
+  #rb { --rb-error: #c0262d; --rb-warn: #b26a00; }
+  #rb-form { position: relative; }
   .rb-err { display: grid; gap: 0.2rem; font-size: 0.9rem; font-weight: 500; }
   :global(.rb-err-line) { color: var(--rb-error); padding-left: 1.3rem; position: relative; }
   :global(.rb-err-line)::before { content: '!'; position: absolute; left: 0; top: 0.1em; width: 1rem; height: 1rem; border-radius: 50%;

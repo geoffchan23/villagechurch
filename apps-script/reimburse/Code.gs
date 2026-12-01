@@ -13,7 +13,8 @@
  *                    tab takes priority, so the treasurer can change who's emailed without the editor
  *   SUBMISSIONS_FOLDER_ID  written by setup()
  *
- * Who can log in is managed in the Submitters tab: Name, Email, Password, Active.
+ * Anyone can "log in" with their full name and email; there's no password. Each new email is added
+ * to the Submitters tab (Name, Email, -, Active). Untick Active there to stop someone submitting.
  */
 
 const SUBMITTERS = 'Submitters';
@@ -27,8 +28,10 @@ const CLAIM_HEADERS = [
   'Submitted', 'Claim ID', 'Name', 'Email', 'Purchase date', 'Store / payee', 'Category',
   'What it was for', 'Amount claimed (CAD)', 'Receipt currency', 'Receipts total (auto-read)',
   'Check', 'Issues found', "Submitter's explanation", 'Receipts', 'Notes from submitter',
-  'Status', 'Reviewer notes', 'Cheque #',
+  'Status', 'Reviewer notes', 'Cheque #', 'Receipt fingerprints',
 ];
+const FINGERPRINT_COL = 20; // hidden; SHA-256 of each uploaded file, for duplicate checks
+const HOURLY_LIMIT = 40;    // receipt reads + submissions per person per hour, to cap OpenAI spend
 const STATUSES = ['Pending', 'Approved', 'Needs info', 'Rejected', 'Paid'];
 // Only these stop a submission. Everything else (caps, personal items, store name, old dates,
 // possible duplicates) is a warning: shown to the submitter, noted for the treasurer, never blocking.
@@ -50,7 +53,7 @@ function setup() {
   let subs = ss.getSheetByName(SUBMITTERS);
   if (!subs) {
     subs = ss.insertSheet(SUBMITTERS);
-    subs.getRange(1, 1, 1, 5).setValues([['Name', 'Email', 'Password', 'Active', 'Notes']]).setFontWeight('bold');
+    subs.getRange(1, 1, 1, 5).setValues([['Name', 'Email', '(not used)', 'Active', 'Notes']]).setFontWeight('bold');
     subs.setFrozenRows(1);
     subs.getRange('D2:D200').insertCheckboxes();
     subs.setColumnWidth(2, 240);
@@ -71,6 +74,7 @@ function setup() {
     claims.getRange(2, 13, rows, 2).setWrap(true);
     claims.setColumnWidth(13, 360);
     claims.setColumnWidth(14, 240);
+    claims.hideColumns(FINGERPRINT_COL);
     const check = claims.getRange(2, 12, rows, 1);
     const status = claims.getRange(2, 17, rows, 1);
     claims.setConditionalFormatRules([
@@ -108,7 +112,10 @@ function doPost(e) {
     const user = userForToken(body.token);
     if (!user) return json({ ok: false, error: 'session', message: 'Please log in again.' });
     if (body.action === 'me') return json({ ok: true, name: user.name, email: user.email, categories: categoryList() });
-    if (body.action === 'extract') return json(extract(body));
+    if ((body.action === 'extract' || body.action === 'submit') && !withinLimit(user.email)) {
+      return json({ ok: false, message: 'That’s a lot of receipts in a short time. Please wait an hour, or email the treasurer.' });
+    }
+    if (body.action === 'extract') return json(extract(user, body));
     if (body.action === 'submit') return json(submit(user, body));
     return json({ ok: false, message: 'Unknown action.' });
   } catch (err) {
@@ -125,20 +132,47 @@ function json(obj) {
 
 function login(body) {
   const email = String(body.email || '').trim().toLowerCase();
-  const cache = CacheService.getScriptCache();
-  const failKey = 'fail_' + email;
-  const fails = Number(cache.get(failKey) || 0);
-  if (fails >= 5) return { ok: false, message: 'Too many attempts. Please wait 15 minutes and try again.' };
+  const name = String(body.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, field: 'email', message: 'Please enter a valid email address.' };
+  if (!hasLastName(name)) return { ok: false, field: 'name', message: 'Please enter your first and last name.' };
 
-  const user = findSubmitter(email);
-  if (!user || !user.active || user.password === '' || String(body.password || '') !== user.password) {
-    cache.put(failKey, String(fails + 1), 15 * 60);
-    return { ok: false, message: 'That email and password don’t match an active account.' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  let user;
+  try {
+    user = findSubmitter(email);
+    const sheet = SpreadsheetApp.getActive().getSheetByName(SUBMITTERS);
+    if (!user) {
+      sheet.appendRow([name, email, '', true, 'Added on first login ' + Utilities.formatDate(new Date(), 'America/Toronto', 'yyyy-MM-dd')]);
+      sheet.getRange(sheet.getLastRow(), 4).insertCheckboxes().check();
+      user = findSubmitter(email);
+    } else if (!hasLastName(user.name)) {
+      // Older rows may only have a first name; fill in the full name they typed.
+      sheet.getRange(user.row, 1).setValue(name);
+      user.name = name;
+    }
+  } finally {
+    lock.releaseLock();
   }
-  cache.remove(failKey);
+  if (!user.active) return { ok: false, message: 'This email can’t submit claims online. Please email the treasurer.' };
+
   const token = Utilities.getUuid();
-  cache.put('sess_' + token, email, SESSION_HOURS * 3600);
+  CacheService.getScriptCache().put('sess_' + token, email, SESSION_HOURS * 3600);
   return { ok: true, token, name: user.name, email, categories: categoryList() };
+}
+
+function hasLastName(name) {
+  const words = String(name || '').trim().split(/\s+/);
+  return words.length >= 2 && words[words.length - 1].replace(/[^\p{L}]/gu, '').length >= 2;
+}
+
+/** Counts reads and submissions per person, so an open form can't run up the OpenAI bill. */
+function withinLimit(email) {
+  const cache = CacheService.getScriptCache();
+  const key = 'rate_' + email + '_' + Utilities.formatDate(new Date(), 'UTC', 'yyyyMMddHH');
+  const n = Number(cache.get(key) || 0) + 1;
+  cache.put(key, String(n), 3600);
+  return n <= HOURLY_LIMIT;
 }
 
 function userForToken(token) {
@@ -151,10 +185,10 @@ function userForToken(token) {
 function findSubmitter(email) {
   const sheet = SpreadsheetApp.getActive().getSheetByName(SUBMITTERS);
   if (!sheet || !email) return null;
-  const rows = sheet.getDataRange().getDisplayValues().slice(1);
-  const row = rows.find(r => String(r[1]).trim().toLowerCase() === email);
-  if (!row) return null;
-  return { name: String(row[0]).trim(), email, password: String(row[2]), active: String(row[3]).toUpperCase() === 'TRUE' };
+  const rows = sheet.getDataRange().getDisplayValues();
+  const i = rows.findIndex((r, n) => n > 0 && String(r[1]).trim().toLowerCase() === email);
+  if (i < 0) return null;
+  return { name: String(rows[i][0]).trim(), email, row: i + 1, active: String(rows[i][3]).toUpperCase() === 'TRUE' };
 }
 
 function categoryList() {
@@ -194,7 +228,7 @@ function submit(user, body) {
   let check = JSON.parse(cache.get('chk_' + hash) || 'null');
   if (!check) {
     try {
-      check = checkClaim(user, claim, blobs);
+      check = checkClaim(user, claim, blobs, fingerprints(files));
     } catch (err) {
       // Never let the receipt check stop a submission.
       console.error(err && err.stack || err);
@@ -233,7 +267,10 @@ function saveClaim(user, claim, blobs, check, explanation) {
   lock.waitLock(30000);
   try {
     const sheet = SpreadsheetApp.getActive().getSheetByName(CLAIMS);
-    const id = 'R-' + String(sheet.getLastRow()).padStart(4, '0');
+    // Next number after the highest existing ID, so deleted rows never cause a repeat.
+    const ids = sheet.getLastRow() > 1 ? sheet.getRange(2, 2, sheet.getLastRow() - 1, 1).getValues().flat() : [];
+    const next = ids.reduce((m, v) => Math.max(m, Number(String(v).replace(/\D/g, '')) || 0), 0) + 1;
+    const id = 'R-' + String(next).padStart(4, '0');
     const root = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('SUBMISSIONS_FOLDER_ID'));
     const folder = root.createFolder(`${id} ${claim.date} ${user.name} $${claim.amount.toFixed(2)}`);
     blobs.forEach(b => folder.createFile(b));
@@ -241,7 +278,7 @@ function saveClaim(user, claim, blobs, check, explanation) {
     sheet.appendRow([
       new Date(), id, user.name, user.email, claim.date, claim.payee, claim.category, claim.purpose,
       claim.amount, claim.currency, check.receiptsTotal, check.verdict, formatIssues(check), explanation,
-      link, claim.notes, 'Pending', '', '',
+      link, claim.notes, 'Pending', '', '', blobs.map(fileHash).join(' '),
     ]);
     notify(id, user, claim, check);
     return id;
@@ -287,8 +324,8 @@ function failedCheck(issues, reason) {
 
 // ---------- Receipt check ----------
 
-function checkClaim(user, claim, blobs) {
-  const issues = duplicateIssues(user, claim);
+function checkClaim(user, claim, blobs, prints) {
+  const issues = duplicates(user, claim, prints).map(detail => ({ severity: 'check', type: 'duplicate', field: 'receipts', detail }));
   const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
   if (!key) {
     return { verdict: issues.length ? 'Check' : 'Not checked', issues, receiptsTotal: '', summary: '',
@@ -340,33 +377,41 @@ const FORM_FIELDS = ['receipts', 'date', 'payee', 'category', 'purpose', 'amount
  * Reads the uploaded receipts and suggests values for the claim form. Never throws: if the model
  * is off or fails, the form simply opens empty for the submitter to fill in.
  */
-function extract(body) {
+function extract(user, body) {
   const files = (body.files || []).filter(f => f && f.data);
   if (!files.length) return { ok: false, message: 'Please add a receipt first.' };
   const size = files.reduce((n, f) => n + f.data.length * 0.75, 0);
   if (size > MAX_BYTES) return { ok: false, message: 'Those files are too large together (30 MB max). Try fewer pages or smaller photos.' };
 
+  const prints = fingerprints(files);
+  const fields = readFields(files);
+  // Warn before they submit if this receipt, or one with the same date and total, is already in.
+  const dupes = duplicates(user, fields || {}, prints);
+  return { ok: true, fields, duplicates: dupes };
+}
+
+function readFields(files) {
   const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
-  if (!key) return { ok: true, fields: null, reason: 'off' };
+  if (!key) return null;
 
   const cache = CacheService.getScriptCache();
   const hash = 'ext_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
     JSON.stringify(files.map(f => f.data))));
   const cached = cache.get(hash);
-  if (cached) return { ok: true, fields: JSON.parse(cached) };
+  if (cached) return JSON.parse(cached);
 
   try {
     const blobs = files.map(f => Utilities.newBlob(Utilities.base64Decode(f.data), f.type || 'application/octet-stream', f.name || 'receipt'));
     const skipped = [];
     const parts = receiptParts(blobs, name => skipped.push(name));
-    if (!parts.length) return { ok: true, fields: null, reason: 'unreadable' };
+    if (!parts.length) return null;
     const fields = callExtract(key, parts);
     skipped.forEach(name => fields.uncertain.push({ field: 'receipts', detail: `We couldn’t read ${name}. Fill in its details by hand.` }));
     cache.put(hash, JSON.stringify(fields), 3600);
-    return { ok: true, fields };
+    return fields;
   } catch (err) {
     console.error(err && err.stack || err);
-    return { ok: true, fields: null, reason: 'failed' };
+    return null;
   }
 }
 
@@ -416,12 +461,46 @@ function callExtract(key, parts) {
   return out;
 }
 
-function duplicateIssues(user, claim) {
-  const sheet = SpreadsheetApp.getActive().getSheetByName(CLAIMS);
-  const rows = sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 17).getValues() : [];
-  const dup = rows.find(r => String(r[3]).toLowerCase() === user.email && Number(r[8]) === claim.amount &&
-    String(r[5]).toLowerCase() === claim.payee.toLowerCase() && r[16] !== 'Rejected');
-  return dup ? [{ severity: 'check', type: 'duplicate', field: 'amount', detail: `This looks like claim ${dup[1]}, already submitted for the same store and amount.` }] : [];
+function fileHash(blob) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, blob.getBytes())).slice(0, 22);
+}
+
+function fingerprints(files) {
+  return files.map(f => fileHash(Utilities.newBlob(Utilities.base64Decode(f.data))));
+}
+
+/**
+ * Looks for earlier claims (from anyone, not rejected) that share a receipt file, or have the same
+ * total on the same date. Returns one short sentence per match.
+ */
+function duplicates(user, claim, prints) {
+  const ss = SpreadsheetApp.getActive();
+  const sheet = ss.getSheetByName(CLAIMS);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  const tz = ss.getSpreadsheetTimeZone();
+  const day = v => v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v || '').slice(0, 10);
+  const store = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const amount = claim.amount > 0 ? claim.amount : claim.currency === 'CAD' || !claim.currency ? claim.total : null;
+  const payee = store(claim.payee);
+  const width = Math.max(FINGERPRINT_COL, sheet.getLastColumn());
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, width).getValues();
+  const found = [];
+  rows.forEach(r => {
+    if (!r[1] || r[16] === 'Rejected') return;
+    const rowPrints = String(r[FINGERPRINT_COL - 1] || '').split(' ').filter(Boolean);
+    const sameFile = (prints || []).some(p => rowPrints.includes(p));
+    const sameAmount = amount > 0 && Math.abs(Number(r[8]) - amount) < 0.005;
+    const rowStore = store(r[5]);
+    const sameStore = payee && rowStore && (payee.includes(rowStore) || rowStore.includes(payee));
+    const sameDay = claim.date && day(r[4]) === claim.date;
+    // Same total on the same day; or, if we couldn't read a date, same total at the same store.
+    if (!sameFile && !(sameAmount && (sameDay || (!claim.date && sameStore)))) return;
+    const mine = String(r[3]).toLowerCase() === user.email;
+    const when = Utilities.formatDate(r[0] instanceof Date ? r[0] : new Date(r[0]), 'America/Toronto', 'MMM d');
+    const what = sameFile ? 'this receipt' : `a $${Number(r[8]).toFixed(2)} receipt from ${r[5]}`;
+    found.push(`${mine ? 'You' : 'Someone'} already submitted ${what} on ${when} (claim ${r[1]}). Only submit it again if it’s a different purchase.`);
+  });
+  return found.slice(0, 3);
 }
 
 /** Converts a spreadsheet upload to CSV-ish text the model can read. */
