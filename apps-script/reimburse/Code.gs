@@ -432,7 +432,7 @@ function callExtract(key, parts) {
     'Categories:',
     ...categories.map(c => `- ${c.name}${c.description ? ': ' + c.description : ''}`),
     '',
-    'uncertain: list each field the submitter should look at, with one short sentence (under 20 words) said to them as "you". Include:',
+    'uncertain: list each field the submitter should look at, with one short sentence (under 20 words) written to them directly, e.g. "Add which event or ministry this was for." Never start with "You:". Include:',
     '- purpose, always: ask them to add which event or ministry it was for.',
     '- any field you could not read or had to guess, or a category you are unsure of.',
     '- amount, if the receipt is not in CAD: they must enter what their card was charged in Canadian dollars.',
@@ -477,7 +477,7 @@ function duplicates(user, claim, prints) {
   const ss = SpreadsheetApp.getActive();
   const sheet = ss.getSheetByName(CLAIMS);
   if (!sheet || sheet.getLastRow() < 2) return [];
-  const tz = ss.getSpreadsheetTimeZone();
+  const tz = String(ss.getSpreadsheetTimeZone() || 'Etc/GMT'); // dates in the sheet are midnight in this zone
   const day = v => v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : String(v || '').slice(0, 10);
   const store = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const amount = claim.amount > 0 ? claim.amount : claim.currency === 'CAD' || !claim.currency ? claim.total : null;
