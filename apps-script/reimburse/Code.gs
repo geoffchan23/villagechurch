@@ -8,10 +8,15 @@
  *
  * Settings live in Project Settings → Script properties:
  *   OPENAI_API_KEY   required for the receipt check (submissions still work without it)
- *   OPENAI_MODEL     optional, defaults to gpt-5-mini
+ *   OPENAI_MODEL     optional, defaults to DEFAULT_MODEL below. If OpenAI retires the model,
+ *                    calls fall back through FALLBACK_MODELS and the switch is logged.
  *   NOTIFY_EMAIL     optional fallback, comma-separated; the "Notify emails" row in the Settings
  *                    tab takes priority, so the treasurer can change who's emailed without the editor
  *   SUBMISSIONS_FOLDER_ID  written by setup()
+ *
+ * Errors (OpenAI failures, crashes) are written to the Errors tab and emailed to the notify list,
+ * at most once every few hours per kind of error. Claims saved while the check was down are
+ * re-checked by recheckUnchecked(), which setup() schedules to run every hour.
  *
  * Anyone can "log in" with their full name and email; there's no password. Each new email is added
  * to the Submitters tab (Name, Email, -, Active). Untick Active there to stop someone submitting.
@@ -20,6 +25,11 @@
 const SUBMITTERS = 'Submitters';
 const CLAIMS = 'Reimbursements';
 const CATEGORIES = 'Categories';
+const ERRORS = 'Errors';
+// gpt-5-mini was shut down on 2026-12-11; this is OpenAI's listed replacement.
+const DEFAULT_MODEL = 'gpt-6.1-terra';
+const FALLBACK_MODELS = ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.2-sol'];
+const ERROR_EMAIL_HOURS = 6; // the same kind of error is emailed at most once in this window
 const FINANCE_FOLDER_ID = '1xUnbkQEw_1ACkokCkgC9FemJZEvqU7TZ'; // "Village Church Finances" in Drive
 const SESSION_HOURS = 6;
 const MAX_BYTES = 30 * 1024 * 1024;
@@ -88,10 +98,17 @@ function setup() {
     ]);
   }
 
+  errorSheet();
+
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('SUBMISSIONS_FOLDER_ID')) {
     const folder = DriveApp.getFolderById(FINANCE_FOLDER_ID).createFolder('Reimbursement Submissions');
     props.setProperty('SUBMISSIONS_FOLDER_ID', folder.getId());
+  }
+
+  // Re-check claims that were saved while the receipt check was down, every hour.
+  if (!ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'recheckUnchecked')) {
+    ScriptApp.newTrigger('recheckUnchecked').timeBased().everyHours(1).create();
   }
 }
 
@@ -119,7 +136,9 @@ function doPost(e) {
     if (body.action === 'submit') return json(submit(user, body));
     return json({ ok: false, message: 'Unknown action.' });
   } catch (err) {
-    console.error(err && err.stack || err);
+    let action = '';
+    try { action = JSON.parse(e.postData.contents).action || ''; } catch (_) { /* unreadable body */ }
+    logError('web app' + (action ? ' (' + action + ')' : ''), err);
     return json({ ok: false, message: 'Something went wrong on our end. Please try again, or email the treasurer.' });
   }
 }
@@ -231,17 +250,13 @@ function submit(user, body) {
       check = checkClaim(user, claim, blobs, fingerprints(files));
     } catch (err) {
       // Never let the receipt check stop a submission.
-      console.error(err && err.stack || err);
+      logError('receipt check', err, user.email);
       check = failedCheck([], String(err && err.message || err));
     }
     if (!check.failed) cache.put('chk_' + hash, JSON.stringify(check), 3600);
   }
 
-  // The server decides what blocks, whatever severity the model chose.
-  check.issues.forEach(i => { i.severity = !i.internal && i.severity === 'problem' && BLOCKING_TYPES.includes(i.type) ? 'problem' : 'check'; });
-  if (!check.failed && check.verdict !== 'Not checked') {
-    check.verdict = check.issues.some(i => i.severity === 'problem') ? 'Problem' : check.issues.length ? 'Check' : 'OK';
-  }
+  settleVerdict(check);
 
   // Internal notes (check didn't run, a file type the model can't read) go to the treasurer only.
   const userIssues = check.issues.filter(i => !i.internal);
@@ -252,6 +267,15 @@ function submit(user, body) {
 
   const id = saveClaim(user, claim, blobs, check, explanation);
   return { ok: true, saved: true, id, warnings: userIssues.filter(i => i.severity !== 'problem') };
+}
+
+/** The server decides what blocks, whatever severity the model chose. */
+function settleVerdict(check) {
+  check.issues.forEach(i => { i.severity = !i.internal && i.severity === 'problem' && BLOCKING_TYPES.includes(i.type) ? 'problem' : 'check'; });
+  if (!check.failed && check.verdict !== 'Not checked') {
+    check.verdict = check.issues.some(i => i.severity === 'problem') ? 'Problem' : check.issues.length ? 'Check' : 'OK';
+  }
+  return check;
 }
 
 function cleanClaim(c) {
@@ -293,18 +317,23 @@ function formatIssues(check) {
   return check.issues.map(i => '• ' + i.detail).join('\n');
 }
 
-function notify(id, user, claim, check) {
-  const to = setting('Notify emails') || PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL');
+function notify(id, user, claim, check, rechecked) {
+  const to = notifyList();
   if (!to) return;
   const unchecked = check.verdict === 'Not checked';
   const warning = !unchecked ? '' :
     '⚠️ THE RECEIPT CHECK DID NOT RUN ON THIS CLAIM. Review the receipts by hand before approving.\n' +
     (check.failed ? `It failed with an error. If this keeps happening, the OpenAI key may have expired or run out of credit.\nError: ${check.failReason}\n` : 'No OpenAI key is set.\n') +
     '\n';
-  MailApp.sendEmail(to, `${unchecked ? '⚠️ NOT CHECKED · ' : ''}Reimbursement ${id}: ${user.name}, $${claim.amount.toFixed(2)} (${check.verdict})`,
-    warning +
+  const intro = rechecked ? 'The receipt check didn’t run when this claim was submitted. It has now been checked.\n\n' : '';
+  MailApp.sendEmail(to, `${unchecked ? '⚠️ NOT CHECKED · ' : ''}${rechecked ? 'Re-checked · ' : ''}Reimbursement ${id}: ${user.name}, $${claim.amount.toFixed(2)} (${check.verdict})`,
+    warning + intro +
     `${user.name} submitted $${claim.amount.toFixed(2)} for ${claim.purpose} (${claim.category}).\n\n` +
     `Check: ${check.verdict}\n${formatIssues(check)}\n\nReview it in the ${CLAIMS} tab:\n${SpreadsheetApp.getActive().getUrl()}`);
+}
+
+function notifyList() {
+  return setting('Notify emails') || PropertiesService.getScriptProperties().getProperty('NOTIFY_EMAIL') || '';
 }
 
 /** Reads a value from the Settings tab (column A name, column B value). */
@@ -324,8 +353,8 @@ function failedCheck(issues, reason) {
 
 // ---------- Receipt check ----------
 
-function checkClaim(user, claim, blobs, prints) {
-  const issues = duplicates(user, claim, prints).map(detail => ({ severity: 'check', type: 'duplicate', field: 'receipts', detail }));
+function checkClaim(user, claim, blobs, prints, claimId) {
+  const issues = duplicates(user, claim, prints, claimId).map(detail => ({ severity: 'check', type: 'duplicate', field: 'receipts', detail }));
   const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
   if (!key) {
     return { verdict: issues.length ? 'Check' : 'Not checked', issues, receiptsTotal: '', summary: '',
@@ -339,7 +368,7 @@ function checkClaim(user, claim, blobs, prints) {
   try {
     result = callOpenAI(key, claim, parts);
   } catch (err) {
-    console.error(err);
+    logError('receipt check', err, user.email);
     return failedCheck(issues, String(err && err.message || err));
   }
 
@@ -384,13 +413,13 @@ function extract(user, body) {
   if (size > MAX_BYTES) return { ok: false, message: 'Those files are too large together (30 MB max). Try fewer pages or smaller photos.' };
 
   const prints = fingerprints(files);
-  const fields = readFields(files);
+  const fields = readFields(files, user);
   // Warn before they submit if this receipt, or one with the same date and total, is already in.
   const dupes = duplicates(user, fields || {}, prints);
   return { ok: true, fields, duplicates: dupes };
 }
 
-function readFields(files) {
+function readFields(files, user) {
   const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
   if (!key) return null;
 
@@ -410,7 +439,8 @@ function readFields(files) {
     cache.put(hash, JSON.stringify(fields), 3600);
     return fields;
   } catch (err) {
-    console.error(err && err.stack || err);
+    // The form still opens empty for the submitter to fill in, but the treasurer should know.
+    logError('receipt read (form fill-in)', err, user.email);
     return null;
   }
 }
@@ -471,9 +501,10 @@ function fingerprints(files) {
 
 /**
  * Looks for earlier claims (from anyone, not rejected) that share a receipt file, or have the same
- * total on the same date. Returns one short sentence per match.
+ * total on the same date. Returns one short sentence per match. skipId leaves out the claim
+ * itself when re-checking one that's already saved.
  */
-function duplicates(user, claim, prints) {
+function duplicates(user, claim, prints, skipId) {
   const ss = SpreadsheetApp.getActive();
   const sheet = ss.getSheetByName(CLAIMS);
   if (!sheet || sheet.getLastRow() < 2) return [];
@@ -486,7 +517,7 @@ function duplicates(user, claim, prints) {
   const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, width).getValues();
   const found = [];
   rows.forEach(r => {
-    if (!r[1] || r[16] === 'Rejected') return;
+    if (!r[1] || r[16] === 'Rejected' || (skipId && r[1] === skipId)) return;
     const rowPrints = String(r[FINGERPRINT_COL - 1] || '').split(' ').filter(Boolean);
     const sameFile = (prints || []).some(p => rowPrints.includes(p));
     const sameAmount = amount > 0 && Math.abs(Number(r[8]) - amount) < 0.005;
@@ -570,25 +601,68 @@ function callOpenAI(key, claim, parts) {
   return openAIJson(key, [{ type: 'input_text', text: prompt }, ...parts], 'receipt_check', schema);
 }
 
-/** Calls the OpenAI Responses API with structured output and returns the parsed JSON. */
+/**
+ * Calls the OpenAI Responses API with structured output and returns the parsed JSON. If the model
+ * has been retired or isn't available, tries FALLBACK_MODELS in turn and logs the switch, so a
+ * deprecation slows nothing down while someone updates OPENAI_MODEL.
+ */
 function openAIJson(key, content, name, schema) {
-  const model = PropertiesService.getScriptProperties().getProperty('OPENAI_MODEL') || 'gpt-5-mini';
+  const props = PropertiesService.getScriptProperties();
+  const chosen = props.getProperty('OPENAI_MODEL') || DEFAULT_MODEL;
+  const cache = CacheService.getScriptCache();
+  // After a fallback works, use it straight away for a while instead of retrying the dead model.
+  const known = cache.get('model_for_' + chosen);
+  const models = [...new Set([known || chosen, chosen, ...FALLBACK_MODELS])];
+  let lastErr;
+  for (const model of models) {
+    try {
+      const out = openAIRequest(key, model, content, name, schema);
+      if (model !== chosen && model !== known) {
+        cache.put('model_for_' + chosen, model, ERROR_EMAIL_HOURS * 3600);
+        logError('OpenAI model', new Error(`The model "${chosen}" isn't available, so "${model}" was used instead. ` +
+          `Set OPENAI_MODEL to "${model}" in Script properties (or remove it to use the default).`));
+      }
+      return out;
+    } catch (err) {
+      lastErr = err;
+      if (!err.modelGone) throw err; // key, credit or input problems won't be fixed by another model
+    }
+  }
+  throw lastErr;
+}
+
+function openAIRequest(key, model, content, name, schema) {
   const payload = {
     model,
     input: [{ role: 'user', content }],
     text: { format: { type: 'json_schema', name, strict: true, schema } },
   };
-  if (/^(gpt-5|o\d)/.test(model)) payload.reasoning = { effort: 'low' };
-
-  const res = UrlFetchApp.fetch('https://api.openai.com/v1/responses', {
-    method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + key },
-    payload: JSON.stringify(payload), muteHttpExceptions: true,
-  });
-  if (res.getResponseCode() !== 200) throw new Error(`OpenAI ${res.getResponseCode()}: ${res.getContentText().slice(0, 500)}`);
-  const out = JSON.parse(res.getContentText());
-  const text = (out.output || []).flatMap(o => o.content || []).find(c => c.type === 'output_text');
-  if (!text) throw new Error('OpenAI returned no text: ' + res.getContentText().slice(0, 500));
-  return JSON.parse(text.text);
+  // Reasoning models: keep it quick. If a model rejects the setting, retry once without it.
+  let reasoning = /^(gpt-[5-9]|o\d)/.test(model);
+  for (;;) {
+    if (reasoning) payload.reasoning = { effort: 'low' }; else delete payload.reasoning;
+    const res = UrlFetchApp.fetch('https://api.openai.com/v1/responses', {
+      method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + key },
+      payload: JSON.stringify(payload), muteHttpExceptions: true,
+    });
+    const code = res.getResponseCode();
+    const body = res.getContentText();
+    if (code === 200) {
+      const out = JSON.parse(body);
+      const text = (out.output || []).flatMap(o => o.content || []).find(c => c.type === 'output_text');
+      if (!text) throw new Error(`OpenAI (${model}) returned no text: ` + body.slice(0, 500));
+      return JSON.parse(text.text);
+    }
+    let error = {};
+    try { error = JSON.parse(body).error || {}; } catch (_) { /* not JSON */ }
+    if (reasoning && code === 400 && (String(error.param || '').startsWith('reasoning') || /reasoning/i.test(error.message || ''))) {
+      reasoning = false;
+      continue;
+    }
+    const err = new Error(`OpenAI ${code} (${model}): ${body.slice(0, 500)}`);
+    err.modelGone = error.code === 'model_not_found' || (code === 404 && /deprecat|does not exist|not found/i.test(error.message || ''));
+    throw err;
+  }
 }
 
 /** Run from the editor after setting OPENAI_API_KEY to confirm the key and model work. */
@@ -598,3 +672,124 @@ function testOpenAI() {
     [{ type: 'input_text', text: 'No receipts attached; this is a connection test.' }]);
   console.log(JSON.stringify(r, null, 2));
 }
+
+// ---------- Error log ----------
+
+function errorSheet() {
+  const ss = SpreadsheetApp.getActive();
+  let sheet = ss.getSheetByName(ERRORS);
+  if (!sheet) {
+    sheet = ss.insertSheet(ERRORS);
+    sheet.getRange(1, 1, 1, 5).setValues([['Time', 'Where', 'Submitter', 'Error', 'Notes']]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    sheet.getRange('A2:A').setNumberFormat('yyyy-mm-dd hh:mm');
+    sheet.getRange('D2:D').setWrap(true);
+    sheet.setColumnWidth(2, 200);
+    sheet.setColumnWidth(3, 220);
+    sheet.setColumnWidth(4, 520);
+  }
+  return sheet;
+}
+
+/**
+ * Records an error in the Errors tab and emails the notify list, at most once per
+ * ERROR_EMAIL_HOURS for the same kind of error so a long outage doesn't flood inboxes.
+ * Never throws: logging must not break the thing that failed.
+ */
+function logError(where, err, who) {
+  const message = String(err && err.message || err);
+  console.error(where + ': ' + (err && err.stack || message));
+  try {
+    errorSheet().appendRow([new Date(), where, who || '', message.slice(0, 5000), '']);
+  } catch (e) {
+    console.error('Could not write to the Errors tab: ' + e);
+  }
+  try {
+    const to = notifyList();
+    if (!to) return;
+    // Same place + same message (ignoring numbers like IDs and times) counts as the same error.
+    const kind = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
+      where + '|' + message.replace(/\d+/g, '#').slice(0, 300)));
+    const cache = CacheService.getScriptCache();
+    if (cache.get('errmail_' + kind)) return;
+    cache.put('errmail_' + kind, '1', ERROR_EMAIL_HOURS * 3600);
+    MailApp.sendEmail(to, `⚠️ Reimbursements error: ${where}`,
+      `The reimbursement system hit an error.\n\nWhere: ${where}\n${who ? `Submitter: ${who}\n` : ''}Error: ${message.slice(0, 2000)}\n\n` +
+      `Claims still save when this happens, and any claim saved without its receipt check is re-checked ` +
+      `automatically every hour once the problem is fixed.\n\n` +
+      `You won’t get another email about this same error for ${ERROR_EMAIL_HOURS} hours. Every occurrence is listed in the ` +
+      `${ERRORS} tab:\n${SpreadsheetApp.getActive().getUrl()}`);
+  } catch (e) {
+    console.error('Could not email the error: ' + e);
+  }
+}
+
+// ---------- Re-check claims saved while the check was down ----------
+
+/**
+ * Runs the receipt check on Pending claims marked "Not checked" (saved while OpenAI was failing),
+ * updates their row, and emails the result. setup() runs this every hour; you can also run it
+ * from the editor. Stops early if the check is still failing, and before Apps Script's time limit.
+ */
+function recheckUnchecked() {
+  const key = PropertiesService.getScriptProperties().getProperty('OPENAI_API_KEY');
+  if (!key) return console.log('No OPENAI_API_KEY set; nothing to re-check.');
+  const cache = CacheService.getScriptCache();
+  if (cache.get('recheck_running')) return console.log('A re-check is already running.');
+  cache.put('recheck_running', '1', 600);
+
+  const started = Date.now();
+  let done = 0;
+  try {
+    const ss = SpreadsheetApp.getActive();
+    const sheet = ss.getSheetByName(CLAIMS);
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const tz = String(ss.getSpreadsheetTimeZone() || 'America/Toronto');
+    const width = Math.max(FINGERPRINT_COL, sheet.getLastColumn());
+    const range = sheet.getRange(2, 1, sheet.getLastRow() - 1, width);
+    const rows = range.getValues();
+    const formulas = range.getFormulas();
+    const todo = rows.map((r, i) => ({ r, link: formulas[i][14] }))
+      .filter(({ r }) => r[1] && r[11] === 'Not checked' && (r[16] === 'Pending' || !r[16]));
+
+    for (const { r, link } of todo) {
+      if (Date.now() - started > 4.5 * 60 * 1000) break; // leave room under the 6-minute limit
+      const id = r[1];
+      try {
+        const folderId = (String(link).match(/folders\/([\w-]+)/) || [])[1];
+        if (!folderId) throw new Error('Couldn’t find the receipts folder link in the Receipts column.');
+        const blobs = [];
+        const files = DriveApp.getFolderById(folderId).getFiles();
+        while (files.hasNext()) blobs.push(files.next().getBlob());
+        if (!blobs.length) throw new Error('The receipts folder is empty.');
+
+        const user = { name: String(r[2]), email: String(r[3]).trim().toLowerCase() };
+        const claim = {
+          date: r[4] instanceof Date ? Utilities.formatDate(r[4], tz, 'yyyy-MM-dd') : String(r[4]).slice(0, 10),
+          payee: String(r[5]), category: String(r[6]), purpose: String(r[7]),
+          amount: Number(r[8]), currency: String(r[9] || 'CAD'), notes: String(r[15] || ''),
+        };
+        const prints = String(r[FINGERPRINT_COL - 1] || '').split(' ').filter(Boolean);
+        const check = settleVerdict(checkClaim(user, claim, blobs, prints, id));
+        if (check.failed) {
+          console.log(`Re-check of ${id} failed again (logged in ${ERRORS}); trying again next hour.`);
+          break; // OpenAI is still failing; no point hammering it
+        }
+
+        // Find the row again by ID in case rows moved while we were checking.
+        const ids = sheet.getRange(2, 2, sheet.getLastRow() - 1, 1).getValues().flat();
+        const row = ids.indexOf(id) + 2;
+        if (row < 2) continue;
+        sheet.getRange(row, 11, 1, 3).setValues([[check.receiptsTotal, check.verdict, formatIssues(check)]]);
+        notify(id, user, claim, check, true);
+        done++;
+      } catch (err) {
+        logError(`re-check ${id}`, err, String(r[3]));
+      }
+    }
+    console.log(`Re-checked ${done} of ${todo.length} unchecked claim(s).`);
+  } finally {
+    cache.remove('recheck_running');
+  }
+}
+
